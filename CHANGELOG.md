@@ -19,6 +19,8 @@ All notable changes to Orchestra are documented here.
   on Orchestra, and clears nightly recovery silently. Nightly resolves its runtime
   root outside the working directory; a service template preserves relay settings.
 
+- Refresh automatic PR descriptions and their body digests when source text
+  changes; recover previously missing sections while preserving curated fields.
 - Inactive SOURCE recovers bounded authored descriptions from the exact primary
   PR after curation, marks absent evidence honestly and reports duplicate title
   details. The text layer stops partial outcomes inventing human asks while
