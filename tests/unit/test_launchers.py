@@ -208,9 +208,11 @@ def test_spawn_h6_keeps_lane_exit_and_capture(
     for path in fake_bin.iterdir():
         path.chmod(0o755)
     inbox = tmp_path / "h6-inbox"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    receipt = logs / "same-slug.exit"
+    receipt.write_text("EXIT=0\n")
     if not record_manifest:
-        logs = tmp_path / "logs"
-        logs.mkdir()
         old_capture = logs / "previous.jsonl"
         old_capture.write_text("previous capture")
         (logs / "same-slug.jsonl").symlink_to(old_capture)
@@ -231,6 +233,8 @@ def test_spawn_h6_keeps_lane_exit_and_capture(
     )
     assert result.returncode == 0, result.stderr
     assert "EXIT=17" in (tmp_path / "logs/same-slug.err").read_text()
+    assert receipt.read_text() == "EXIT=17\n"
+    assert receipt.stat().st_mode & 0o777 == 0o600
     assert (
         tmp_path / "logs/same-slug.jsonl"
     ).read_text().strip() == '{"type":"result"}'

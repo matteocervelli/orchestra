@@ -139,12 +139,14 @@ elif [[ -L $stdout ]]; then
     stdout="$log.unattested.$$.jsonl"
   fi
 fi
+printf -v receipt_path '%q' "$log.exit"
+printf -v receipt_tmp '%q' "$log.exit.XXXXXX"
 printf -v quoted_command '%q ' "${cmd[@]}"
 
 last_index=$(timeout 30 tmux list-windows -t orchestra -F '#{window_index}' | sort -n | tail -1)
 index=$(( ${last_index:-0} + 1 ))
 timeout 30 tmux new-window -d -t "orchestra:$index" -n "$slug" -c "$workdir" \
-  "start=\$(date +%s); $quoted_command < /dev/null > $(printf '%q' "$stdout") 2> $(printf '%q' "$log.err"); rc=\$?; wall=\$(( \$(date +%s)-start )); if printf 'wall=%s\\nEXIT=%s\\n' \"\$wall\" \"\$rc\" >> $(printf '%q' "$log.err"); then $manifest_after_exit fi; ${gate_after_exit}tmux kill-pane -t \$TMUX_PANE"
+  "start=\$(date +%s); rm -f -- $receipt_path || exit 1; $quoted_command < /dev/null > $(printf '%q' "$stdout") 2> $(printf '%q' "$log.err"); rc=\$?; wall=\$(( \$(date +%s)-start )); if tmp=\$(mktemp -- $receipt_tmp); then if printf 'EXIT=%s\\n' \"\$rc\" > \"\$tmp\"; then mv -fT -- \"\$tmp\" $receipt_path; fi; rm -f -- \"\$tmp\"; fi; if printf 'wall=%s\\nEXIT=%s\\n' \"\$wall\" \"\$rc\" >> $(printf '%q' "$log.err"); then $manifest_after_exit fi; ${gate_after_exit}tmux kill-pane -t \$TMUX_PANE"
 
 python3 - "$log" "$slug" "$tool" "$model" "$effort" "$workdir" "$task" "$worker" "$worker_report" "$handoff" <<'PY'
 import json
