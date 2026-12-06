@@ -6,6 +6,10 @@ All notable changes to Orchestra are documented here.
 
 ### Fixed
 
+- Avoid duplicate nonterminal Forgejo CI runs in the reusable pipeline.
+- Enforce the ignored tracked-file policy across every tracked path, including
+  force-added credential-like filenames.
+
 - Dashboard export preserves explicit canonical card closure through aggregation,
   including curated text and provenance, without claiming deployment.
 
@@ -46,3 +50,11 @@ All notable changes to Orchestra are documented here.
 - Reviewable launcher, Slack client, thread routing, and ledger reconciliation
   source extracted from the operational Orchestra directory.
 - Runtime-state exclusion policy, guard tests, and synthetic boundary fixtures.
+- Seed the reusable Orchestra workflow repository with dual-forge flow,
+  Forgejo-only CI, reviewable launcher and Slack/ledger sources, documentation,
+  tests, and synthetic boundary fixtures.
+
+### Changed
+
+- Reconcile the initial promotion changelog with the included implementation
+  commits and current Nexus dependency status.
