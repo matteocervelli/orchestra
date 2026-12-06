@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-_EXIT = re.compile(rb"^wall=\d+\r?\nEXIT=(-?\d{1,3})\r?\n", re.MULTILINE)
-_RECEIPT_TAIL = 64 * 1024
+_EXIT = re.compile(rb"EXIT=(\d{1,3})\n")
+_MAX_RECEIPT_BYTES = 9
 
 
 class LaneState(TypedDict):
@@ -33,9 +33,12 @@ def registered_lanes(root: Path, role: str) -> set[str]:
     if not _SLUG.fullmatch(role):
         raise ValueError("Invalid role name")
     path = root / "scratch" / "ruoli" / "lanes" / f"{role}.json"
-    registry = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        registry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
     if not isinstance(registry, list):
-        raise ValueError("Lane registry must be a list")
+        return set()
     candidates = (
         item.get("slug") if isinstance(item, dict) else item for item in registry
     )
@@ -45,31 +48,26 @@ def registered_lanes(root: Path, role: str) -> set[str]:
 
 
 def read_exit(path: Path) -> tuple[int, int] | None:
-    """Use only the last complete EXIT marker of a regular receipt file."""
+    """Read the launcher's bounded, metadata-only sidecar."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_RECEIPT_BYTES:
+                return None
+            match = _EXIT.fullmatch(stream.read(_MAX_RECEIPT_BYTES + 1))
     except OSError:
         return None
-    with os.fdopen(descriptor, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            return None
-        stream.seek(max(0, before.st_size - _RECEIPT_TAIL))
-        matches = list(_EXIT.finditer(stream.read(_RECEIPT_TAIL)))
-        after = os.fstat(stream.fileno())
-        if matches and (before.st_mtime_ns, before.st_size) == (
-            after.st_mtime_ns,
-            after.st_size,
-        ):
-            return int(matches[-1][1]), after.st_mtime_ns
-    return None
+    if match is None or int(match[1]) > 255:
+        return None
+    return int(match[1]), info.st_mtime_ns
 
 
 def observe_lane(path: Path, live: str) -> LaneState:
-    trailer = None if live == "running" else read_exit(path.with_suffix(".err"))
-    if trailer is None:
+    receipt = read_exit(path.with_suffix(".exit")) if live == "interrupted" else None
+    if receipt is None:
         return LaneState(state=live, exit_code=None, finished_ns=None)
-    code, finished_ns = trailer
+    code, finished_ns = receipt
     return LaneState(
         state="done" if code == 0 else "failed", exit_code=code, finished_ns=finished_ns
     )
