@@ -65,6 +65,25 @@ def read_exit(path: Path) -> tuple[int, int] | None:
     return None
 
 
+def observe_lane(path: Path, live: str) -> LaneState:
+    trailer = None if live == "running" else read_exit(path.with_suffix(".err"))
+    if trailer is None:
+        return LaneState(state=live, exit_code=None, finished_ns=None)
+    code, finished_ns = trailer
+    return LaneState(
+        state="done" if code == 0 else "failed", exit_code=code, finished_ns=finished_ns
+    )
+
+
+def changed_since(lane: LaneState, previous: LaneState | None, not_before: int) -> bool:
+    if previous is not None:
+        return lane != previous
+    if lane["state"] == "running":
+        return True
+    finished_ns = lane["finished_ns"]
+    return finished_ns is not None and finished_ns >= not_before * 1_000_000_000
+
+
 def status(
     root: Path,
     role: str,
@@ -85,27 +104,10 @@ def status(
     for slug in sorted(slugs):
         path = root / "logs" / slug
         live = liveness(path.with_suffix(".pid"), slug)
-        trailer = None if live == "running" else read_exit(path.with_suffix(".err"))
-        if trailer is None:
-            lane = LaneState(state=live, exit_code=None, finished_ns=None)
-        else:
-            code, finished_ns = trailer
-            lane = LaneState(
-                state="done" if code == 0 else "failed",
-                exit_code=code,
-                finished_ns=finished_ns,
-            )
+        lane = observe_lane(path, live)
         current[slug] = lane
-        if previous.get(slug) == lane:
-            continue
-        finished = lane["finished_ns"]
-        if (
-            slug not in previous
-            and lane["state"] != "running"
-            and (finished is None or finished < not_before * 1_000_000_000)
-        ):
-            continue
-        changed[slug] = lane
+        if changed_since(lane, previous.get(slug), not_before):
+            changed[slug] = lane
     return Status(current=current, changed=changed, post=heartbeat or bool(changed))
 
 
