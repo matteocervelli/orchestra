@@ -1,0 +1,44 @@
+# Lane consumption
+
+The observation module runs on caller-supplied captures. Dispatch and closure
+have no dependency on this module. The operational launcher and its
+`cleanup_hooks record-exit` adapter live outside the repository. The shell
+source extraction in this repository is inert.
+
+## Capture contract
+
+| Metric or source | Required evidence |
+| --- | --- |
+| Duration, all runtimes | The launcher's adjacent `wall=<seconds>` and `EXIT=<code>` lines. Failed lane exits count. The PID file's start ticks identify a process. Duration comes from the launcher trailer and is converted from seconds to minutes. |
+| Codex exec JSON | `turn.completed` events with explicit nonnegative integer `input_tokens` and `output_tokens`. Add completed turns. Cached input and reasoning are already included in their corresponding totals. A complete capture ends with `turn.completed`. |
+| Claude stream JSON | Terminal `result.usage` with explicit `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, and `cache_read_input_tokens`. Add these four counters once. Intermediate messages do not contribute. |
+| Pi print mode and unknown runtimes | The launcher emits text for Pi. Token coverage is unavailable for these captures. |
+
+The runtime launcher source establishes the capture modes and writes the trailer
+before the closure hook. Nexus's Orchestra runner source and its unit fixtures
+establish the Codex and Claude event formats. Its usage normalizer establishes
+the relationship between the primary and cached or reasoning counters. These
+contracts were checked against local source and exercised with synthetic data.
+
+An external adapter supplies a snapshot of a finished run, the effective
+provider after any fallback, a stable run key and the managed area from
+orchestration metadata. Keep one row per run key when aggregating. Capture files
+can be reused under the same slug, so the caller must bind both streams to the
+same run before observing it. This module does not resolve runtime paths.
+
+Invoke `observe_lane` separately from dispatch and exit recording, using
+read-only binary streams. Pass `None` if a capture cannot be opened. Stream read
+errors and incomplete usage produce missing metrics independently. For a runtime
+adoption, collect from a separate process or report job after exit recording.
+Only emit the returned metrics and coverage counts.
+
+`aggregate_by_area` reports total lanes, lanes with a duration, lanes with
+attested tokens, and the corresponding observed sums. An area with zero
+measurements for a metric has a null sum. An explicitly measured zero counts
+toward coverage. No measurement controls eligibility, approval or closure.
+
+## Synthetic verification
+
+Run `PYTHONPATH=src python -m pytest -q tests/unit/test_lane_consumption.py`.
+The fixtures exercise the launcher trailer, distinct provider contracts,
+missing and unreadable evidence, and aggregation with partial coverage.
