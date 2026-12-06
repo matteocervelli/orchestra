@@ -3,7 +3,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [auto/integration]
+    branches: [auto/integration, main]
 
 jobs:
   quality:
