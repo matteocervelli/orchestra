@@ -1,0 +1,10 @@
+[Unit]
+Description=Update Orchestra lane consumption every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+Unit=orchestra-h6.service
+
+[Install]
+WantedBy=timers.target

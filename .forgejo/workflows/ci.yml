@@ -20,3 +20,15 @@ jobs:
       package_path: "."
       python_versions: '["3.12"]'
     secrets: inherit
+
+  h6-systemd:
+    runs-on: python-light
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install systemd analyzer in the CI container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends systemd
+          command -v systemd-analyze
+      - name: Verify the H6 unit pair
+        run: uv run --frozen pytest -q -rs tests/unit/test_lane_collector.py::test_systemd_units_verify

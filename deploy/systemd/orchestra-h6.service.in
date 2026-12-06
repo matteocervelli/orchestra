@@ -1,0 +1,9 @@
+[Unit]
+Description=Aggregate completed Orchestra lane consumption
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=90s
+WorkingDirectory=%h/.local/lib/orchestra/h6
+ExecStart=/usr/bin/python3 -B -m orchestra.collect --inbox "%S/orchestra/h6/inbox" --captures "@H6_CAPTURE_ROOT@" --output "%S/orchestra/h6/report.json"
