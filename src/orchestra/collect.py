@@ -93,16 +93,19 @@ def capture_identity(capture: object, stdout: Path) -> list[int]:
 
 
 def measure(path: Path, captures: Path) -> LaneConsumption | None:
-    record = read_record(path)
-    if not isinstance(record, dict):
+    try:
+        record = read_record(path)
+        if not isinstance(record, dict):
+            return None
+        area, provider = manifest_area_and_provider(record, path.stem)
+        args = (path.stem, area, provider, exit_receipt(record))
+        capture = record.get("capture")
+        if provider == "pi" or capture is None:
+            return observe_lane(*args, None)
+        stdout = captures / path.stem / "stdout.jsonl"
+        expected = capture_identity(capture, stdout)
+    except ValueError:
         return None
-    area, provider = manifest_area_and_provider(record, path.stem)
-    args = (path.stem, area, provider, exit_receipt(record))
-    capture = record.get("capture")
-    if provider == "pi" or capture is None:
-        return observe_lane(*args, None)
-    stdout = captures / path.stem / "stdout.jsonl"
-    expected = capture_identity(capture, stdout)
     try:
         descriptor = os.open(stdout, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from orchestra.collect import measure
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -89,6 +91,37 @@ def test_producer_to_report(tmp_path: Path) -> None:
     }
     assert "synthetic human text" not in output.read_text()
     assert output.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("schema", True),
+        ("run_key", "different-run"),
+        ("area", "../other-area"),
+        ("provider", "unknown"),
+        ("duration_seconds", -1),
+        ("exit_code", 256),
+        ("capture", []),
+    ],
+)
+def test_measure_returns_none_for_invalid_manifest(
+    tmp_path: Path, field: str, invalid_value: object
+) -> None:
+    key = "a" * 32
+    record = {
+        "schema": 1,
+        "run_key": key,
+        "area": "infra",
+        "provider": "codex",
+        "duration_seconds": 60,
+        "exit_code": 0,
+        "capture": None,
+    }
+    manifest = tmp_path / f"{key}.json"
+    manifest.write_text(json.dumps({**record, field: invalid_value}))
+
+    assert measure(manifest, tmp_path / "captures") is None
 
 
 @pytest.mark.skipif(
