@@ -105,12 +105,12 @@ def test_forgejo_ci_is_single_and_pinned_to_approved_release() -> None:
     workflow = ROOT / ".forgejo" / "workflows" / "ci.yml"
     source = workflow.read_text(encoding="utf-8")
     pins = [line.strip() for line in source.splitlines() if "uses:" in line]
-    assert len(pins) == 2
-    assert all(
-        "matteocervelli/adlimen-cicd/.forgejo/workflows/" in pin
-        and pin.endswith("@v3.6.0")
-        for pin in pins
-    )
+    shared = "uses: matteocervelli/adlimen-cicd/.forgejo/workflows/"
+    assert pins == [
+        f"{shared}lib-py-ci.yml@v3.6.0",
+        f"{shared}lib-py-ci-test.yml@v3.6.0",
+        "- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+    ]
     assert "pull_request:" in source and "auto/integration" in source
     assert all(
         word not in source.lower()

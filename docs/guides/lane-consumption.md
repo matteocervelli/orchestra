@@ -71,3 +71,25 @@ connecting the dispatcher area to the operational launcher are separate
 deployment steps. Until that adoption, legacy lanes do not publish
 manifests. The reporting timer is a separate installation and remains
 disabled until explicitly enabled.
+
+## Collector runtime
+
+Install `src/orchestra/{__init__,collect,lane_consumption}.py` from the
+approved main revision under `~/.local/lib/orchestra/h6/orchestra/`.
+Install the user timer and render its paired service from `deploy/systemd/`.
+Replace `@H6_CAPTURE_ROOT@` with the absolute `.h6-captures` path used by
+the local launcher. Verify the rendered units together before installation.
+The service reads the manifest inbox under the user's systemd state directory
+and writes `orchestra/h6/report.json` there. Create the `orchestra/h6` and
+`orchestra/h6/inbox` directories with mode `0700` before the first run.
+
+After installation, run `systemctl --user daemon-reload` and verify
+`systemctl --user is-enabled orchestra-h6.timer` reports `disabled`.
+To stop collection after activation, run
+`systemctl --user disable --now orchestra-h6.timer` followed by
+`systemctl --user stop orchestra-h6.service`.
+
+The synthetic smoke test invokes the versioned producer and collector through
+their normal command-line entry points. Run it with
+`uv run --frozen pytest -q -rs tests/unit/test_lane_collector.py`. Forgejo
+also verifies the rendered service and timer with `systemd-analyze` in CI.

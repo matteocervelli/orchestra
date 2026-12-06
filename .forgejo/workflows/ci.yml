@@ -20,3 +20,17 @@ jobs:
       package_path: "."
       python_versions: '["3.12"]'
     secrets: inherit
+
+  h6-systemd:
+    runs-on: python-light
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install systemd analyzer and the unit interpreter
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends systemd python3
+          command -v systemd-analyze
+      - name: Verify the H6 unit pair
+        run: |
+          umask 022
+          uv run --frozen pytest -q -rs tests/unit/test_lane_collector.py::test_systemd_units_verify
