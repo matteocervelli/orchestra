@@ -1,0 +1,194 @@
+--- a/bin/cleanup_safety.py
++++ b/bin/cleanup_safety.py
+@@ -27,6 +27,7 @@
+     "auto",
+     "auto/integration",
+     "gh-pages",
++    "release",
+     "release/*",
+     "hotfix/*",
+ )
+@@ -365,6 +366,7 @@
+     cwds: dict[int, str] | None,
+     windows: list[str] | None,
+     worktree: Path | None = None,
++    bundled_head: str | None = None,
+ ) -> dict:
+     """Remove the branch worktree (no --force) and the branch (-d).
+ 
+@@ -389,6 +391,23 @@
+             )
+             if reason:
+                 return {**out, "status": "saltato", "motivo": reason}
++            if bundled_head is not None:
++                attached = next(
++                    (e for e in entries if Path(e["worktree"]).resolve() == worktree.resolve()),
++                    None,
++                )
++                expected_branch = f"refs/heads/{branch}" if branch else None
++                if attached is None or attached.get("branch") != expected_branch:
++                    return {**out, "status": "saltato", "motivo": "Ramo del worktree cambiato"}
++                current = git(worktree, "rev-parse", "--verify", "HEAD")
++                if current.returncode or current.stdout.strip() != bundled_head:
++                    return {**out, "status": "saltato", "motivo": "HEAD cambiato dal bundle"}
++                if branch:
++                    branch_oid = git(
++                        repo, "rev-parse", "--verify", f"refs/heads/{branch}"
++                    )
++                    if branch_oid.returncode or branch_oid.stdout.strip() != bundled_head:
++                        return {**out, "status": "saltato", "motivo": "Ramo cambiato dal bundle"}
+             result = git(repo, "worktree", "remove", str(worktree))
+             if result.returncode:
+                 return {
+@@ -408,7 +427,19 @@
+                     "status": "saltato",
+                     "motivo": "ramo locale con commit non in main",
+                 }
+-            out["ramo_locale"] = delete_local_branch(repo, branch, head.stdout.strip())
++            if bundled_head is not None:
++                if head.stdout.strip() != bundled_head or any(
++                    e.get("branch") == f"refs/heads/{branch}" for e in worktree_entries(repo)
++                ):
++                    return {**out, "status": "saltato", "motivo": "Ramo cambiato o in uso"}
++                result = git(
++                    repo, "update-ref", "--no-deref", "-d", f"refs/heads/{branch}", bundled_head
++                )
++                out["ramo_locale"] = (
++                    "cancellato (SHA del bundle)" if not result.returncode else None
++                )
++            else:
++                out["ramo_locale"] = delete_local_branch(repo, branch, head.stdout.strip())
+             if out["ramo_locale"] is None:
+                 return {
+                     **out,
+--- a/bin/post_merge.py
++++ b/bin/post_merge.py
+@@ -319,14 +319,8 @@
+         windows=windows,
+     )
+     print(json.dumps(receipt, ensure_ascii=False, indent=2))
+-    if not receipt["ok"]:
+-        return 2
+-    try:
+-        enqueue_cleanup(target, "refs/heads/main", receipt["steps"]["allineamento"]["main"])
+-    except (safety.Unsafe, OSError, subprocess.TimeoutExpired) as exc:
+-        print(f"post-merge: {exc}", file=sys.stderr)
+-        return 2
+-    return 0
++    # The signed Forgejo push is the sole event producer for automatic GC.
++    return 0 if receipt["ok"] else 2
+ 
+ 
+ if __name__ == "__main__":
+--- a/bin/worktree_gc.py
++++ b/bin/worktree_gc.py
+@@ -17,6 +17,7 @@
+ import urllib.request
+ 
+ import cleanup_safety as safety
++import worktree_gc_gates as gates
+ from cleanup_safety import same_lane, within
+ import post_merge_cleanup as cleanup
+ from worktree_gc_report import enrich_report, markdown as render_markdown
+@@ -638,12 +639,56 @@
+     except (OSError, cleanup.Blocked, subprocess.TimeoutExpired):
+         windows = None
+     bases = list(report["bases"].values())
++    inspector = Inspector(repo, cwds={}, windows=[])
++    try:
++        urls = safety.forge_urls(repo)
++    except (safety.Unsafe, OSError, subprocess.TimeoutExpired):
++        urls = None
++    forges = safety.Forges()
+     results = []
+     for row in candidates:
+         branch = row.get("branch") or ""
+         item = {"worktree": row["worktree"], "branch": branch}
+-        if branch and (safety.is_protected(branch) or forge_protected_any(repo, branch)):
+-            results.append({**item, "status": "saltato", "motivo": "ramo protetto"})
++        worktree = Path(row["worktree"])
++        head = row["head"]
++        try:
++            if not urls:
++                raise gates.GateError("Coppia Forgejo/GitHub non verificabile")
++            if branch and forge_protected_any(repo, branch):
++                results.append({**item, "status": "saltato", "motivo": "ramo protetto"})
++                continue
++            if time.time() - inspector.last_activity(worktree, head) < 48 * 3600:
++                results.append({**item, "status": "saltato", "motivo": "worktree recente"})
++                continue
++            github = gates.github_open_prs(urls[1])
++            forgejo = forges.forgejo_open_prs(urls[3])
++            if gates.open_pr_conflict(github, branch, head) or gates.open_pr_conflict(
++                forgejo, branch, head
++            ):
++                results.append({**item, "status": "saltato", "motivo": "PR aperta"})
++                continue
++            blocker = safety.worktree_blocker(
++                repo, worktree.resolve(), repo.resolve(), bases,
++                None if warnings else cwds, windows,
++            )
++            if blocker:
++                results.append({**item, "status": "saltato", "motivo": blocker})
++                continue
++            bundle = gates.make_verified_bundle(
++                worktree, head, ROOT / "scratch/post-merge/bundles", safety.git
++            )
++            if time.time() - inspector.last_activity(worktree, head) < 48 * 3600:
++                results.append({**item, "status": "saltato", "motivo": "worktree recente", "bundle": str(bundle)})
++                continue
++        except (
++            gates.GateError,
++            safety.Unsafe,
++            cleanup.Blocked,
++            OSError,
++            ValueError,
++            subprocess.TimeoutExpired,
++        ) as exc:
++            results.append({**item, "status": "errore", "motivo": type(exc).__name__})
+             continue
+         outcome = safety.remove_local(
+             repo,
+@@ -651,9 +696,10 @@
+             bases,
+             cwds=None if warnings else cwds,
+             windows=windows,
+-            worktree=Path(row["worktree"]),
++            worktree=worktree,
++            bundled_head=head,
+         )
+-        results.append({**item, **outcome})
++        results.append({**item, "bundle": str(bundle), **outcome})
+     return results
+ 
+ 
+@@ -830,7 +876,8 @@
+             }
+         )
+     )
+-    return 2 if report["timed_out"] else 0
++    failed = any(r["status"] == "errore" for r in report.get("executed", []))
++    return 2 if report["timed_out"] or failed else 0
+ 
+ 
+ if __name__ == "__main__":
+--- a/bin/worktree_gc_daily.py
++++ b/bin/worktree_gc_daily.py
+@@ -61,10 +61,16 @@
+     if execute:
+         row["rimossi"] = sum(r["status"] == "fatto" for r in executed)
+         row["non_rimossi"] = [
+-            {"worktree": Path(r["worktree"]).name, "motivo": r.get("motivo")}
++            {
++                "worktree": Path(r["worktree"]).name,
++                "status": r["status"],
++                "motivo": r.get("motivo"),
++            }
+             for r in executed
+             if r["status"] != "fatto"
+         ]
++    if result.returncode:
++        row["errore"] = f"exit {result.returncode}, report disponibile"
+     return row
+ 
+ 
