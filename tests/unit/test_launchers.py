@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SPAWN = ROOT / "scripts" / "spawn.sh"
@@ -114,3 +117,66 @@ def test_autospawn_one_cycle_consumes_queue_and_tracks_child(tmp_path: Path) -> 
     )
     assert (tmp_path / "scratch" / "running.txt").read_text().split() == ["child"]
     assert (tmp_path / "scratch" / "spawn-queue.txt").read_text() == ""
+
+
+@pytest.mark.parametrize("record_manifest", [True, False])
+def test_spawn_h6_keeps_lane_exit_and_capture(
+    tmp_path: Path, record_manifest: bool
+) -> None:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    (fake_bin / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    (fake_bin / "tmux").write_text(
+        '#!/bin/bash\ncase "$1" in\n'
+        "list-windows) echo 7 ;;\n"
+        'new-window) TMUX_PANE=fake bash -c "${!#}"; wait ;;\n'
+        "kill-pane) : ;;\n"
+        "esac\n"
+    )
+    (fake_bin / "claude").write_text(
+        "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\"}'\nexit 17\n"
+    )
+    for path in fake_bin.iterdir():
+        path.chmod(0o755)
+    inbox = tmp_path / "h6-inbox"
+    if not record_manifest:
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        old_capture = logs / "previous.jsonl"
+        old_capture.write_text("previous capture")
+        (logs / "same-slug.jsonl").symlink_to(old_capture)
+    result = run(
+        SPAWN,
+        "same-slug",
+        "claude",
+        "synthetic",
+        "high",
+        str(tmp_path),
+        str(tmp_path / "task.md"),
+        env={
+            "ORCHESTRA_ROOT": str(tmp_path),
+            "ORCHESTRA_LANE_AREA": "infra" if record_manifest else "../invalid",
+            "ORCHESTRA_H6_INBOX": str(inbox),
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert "EXIT=17" in (tmp_path / "logs/same-slug.err").read_text()
+    assert (
+        tmp_path / "logs/same-slug.jsonl"
+    ).read_text().strip() == '{"type":"result"}'
+    if not record_manifest:
+        assert old_capture.read_text() == "previous capture"
+        assert not inbox.exists()
+        return
+    for _ in range(100):
+        records = list(inbox.glob("*.json"))
+        if records:
+            break
+        time.sleep(0.02)
+    assert len(records) == 1
+    record = json.loads(records[0].read_text())
+    assert record["provider"] == "claude"
+    assert record["area"] == "infra"
+    assert record["exit_code"] == 17
+    assert record["run_key"] == records[0].stem
