@@ -1,0 +1,2 @@
+def format_update(row: dict[str, str]) -> str:
+    return f"Aggiornamento {row['repository']}"

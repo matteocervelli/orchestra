@@ -1,0 +1,46 @@
+from pathlib import Path
+from typing import Callable
+from updates_format import (
+    format_update,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_TEXT = 12000
+
+
+class Bulletin:
+    def __init__(
+        self,
+        channel: str,
+        transport: Callable[[str, dict[str, str]], dict[str, object]],
+    ) -> None:
+        self.channel = channel
+        self.transport = transport
+
+    def post(self, text: str) -> dict[str, object]:
+        return self.call("chat.postMessage", {"channel": self.channel, "text": text})
+
+    def call(self, method: str, payload: dict[str, str]) -> dict[str, object]:
+        return self.transport(method, payload)
+
+    def publish(self, rows: list[dict[str, str]]) -> dict[str, dict[str, object]]:
+        seen = {}
+        for row in rows:
+            key = row["repository"]
+            text = (
+                format_update(row)
+            )
+            seen[key] = self.post(text[:MAX_TEXT])
+        return seen
+
+    def publish_failure(self, channel: str) -> dict[str, object]:
+        if channel:
+            lines = [
+                "synthetic failure",
+            ]
+            response = self.call(
+                "chat.postMessage",
+                {"channel": channel, "text": "*Lettura aggiornamenti fallita due volte*\n" + "\n".join(lines)},
+            )
+            return response
+        return {"ok": False}

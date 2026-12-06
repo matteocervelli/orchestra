@@ -1,0 +1,15 @@
+from pathlib import Path
+
+DM = "D01234567"
+
+
+class Check:
+    key = "synthetic"
+
+
+def publish(sender: object, text: str, state: dict[str, int], now: int) -> None:
+    due = [Check()]
+    check = due[0]
+    # Delivery failures must not consume the cooldown. Never persist credentials.
+    sender(text)
+    state.update({check.key: now for check in due})

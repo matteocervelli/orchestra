@@ -5,8 +5,10 @@
 - `test_slack_api.py`: request encoding and injected token behavior without
   network or credential access.
 - `test_slack_thread.py`: route/thread selection with synthetic files.
-- `test_launchers.py`: launcher argument boundaries and one-cycle autospawn
-  behavior with fake commands.
+- `test_launchers.py`: launcher argument boundaries, typed H1/H3 exit gating,
+  H6 receipt compatibility and one-cycle autospawn behavior with fake commands.
+- `test_role_alert_producers.py`: offline H5 patch application and allowed or
+  denied fake-Slack transport behavior for all three producer fixtures.
 - `test_synthetic_evals.py`: schema and expected result checks for synthetic
   boundary cases.
 
