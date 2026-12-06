@@ -9,6 +9,12 @@ Nexus owns orchestration and dispatch, GitHub owns backlog, and Forgejo owns CI.
 The operational Orchestra directory is an external runtime consumer and is not
 modified or read by tests.
 
+Typed launcher runs compose the H1 worker report and H3 handoff gate before the
+external cleanup hook. The six-argument launcher path remains ungated for
+compatibility. H5 role scopes remain a portable policy module plus an offline
+producer patch; versioned fixtures prove transport behavior without runtime or
+Slack access.
+
 The dashboard package has no root discovery, network client or generator. Runtime
 consumption uses byte-identical package exports and thin adapters. Notes admission
 changes one missing title under the shared lock; provenance is classification,

@@ -1,0 +1,37 @@
+import html
+import re
+from pathlib import Path
+import time
+
+DM = "D01234567"
+YES, NO = "Sì una volta", "No"
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+
+
+def make_message(
+    channel: str,
+    thread: str | None,
+    ask_id: str,
+    text: str,
+    choices: list[str],
+) -> dict[str, object]:
+    return {"channel": channel, "text": text, "choices": choices, "ask_id": ask_id}
+
+
+def publish_permission(sender: object, label: str, preview: str) -> None:
+    ask_id = "synthetic"
+    for pane in ("fixture",):
+        if preview:
+                text = f"Permesso Claude in {html.escape(label, quote=False)} ({pane})\n{preview}"
+                message = make_message(DM, None, ask_id, text, [YES, NO])
+                sender(message)
+
+
+def publish_reminder(call: object, record: dict[str, str]) -> None:
+    call(
+        "chat.postMessage",
+        {
+                        "thread_ts": record["ts"],
+                        "text": "Promemoria: permesso Claude ancora in attesa di un clic.",
+                    },
+    )

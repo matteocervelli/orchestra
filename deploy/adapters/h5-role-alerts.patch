@@ -1,0 +1,61 @@
+--- a/bin/orchestra_permissions.py
++++ b/bin/orchestra_permissions.py
+@@ -11,2 +11,4 @@
+ import time
++
++from orchestra.orchestra_permissions import RoleScopes
+
+@@ -24,2 +26,3 @@
+ YES, NO = "Sì una volta", "No"
++ROLE_SCOPES = RoleScopes(Path(__file__).resolve().parents[1] / "scratch" / "ruoli")
+ ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+@@ -238,2 +241,3 @@
+                 text = f"Permesso Claude in {html.escape(label, quote=False)} ({pane})\n{preview}"
++                text = ROLE_SCOPES.alert_text("matteo", DM, text)
+                 message = make_message(DM, None, ask_id, text, [YES, NO])
+@@ -261,3 +265,5 @@
+                         "thread_ts": record["ts"],
+-                        "text": "Promemoria: permesso Claude ancora in attesa di un clic.",
++                        "text": ROLE_SCOPES.alert_text(
++                            "matteo", DM, "Promemoria: permesso Claude ancora in attesa di un clic."
++                        ),
+                     },
+--- a/bin/orchestra_auth_sentinel.py
++++ b/bin/orchestra_auth_sentinel.py
+@@ -18,2 +18,6 @@
+ from pathlib import Path
++
++from orchestra.orchestra_permissions import RoleScopes
++
++ROLE_SCOPES = RoleScopes(Path(__file__).resolve().parents[1] / "scratch" / "ruoli")
+
+@@ -155,3 +159,3 @@
+     # Delivery failures must not consume the cooldown. Never persist credentials.
+-    sender(text)
++    sender(ROLE_SCOPES.alert_text("matteo", DM, text))
+     state.update({check.key: now for check in due})
+--- a/bin/updates_bulletin.py
++++ b/bin/updates_bulletin.py
+@@ -18,2 +18,4 @@
+ from typing import Callable
++
++from orchestra.orchestra_permissions import RoleScopes
+ from updates_format import (
+@@ -33,2 +35,3 @@
+ MAX_TEXT = 12000
++ROLE_SCOPES = RoleScopes(ROOT / "scratch" / "ruoli")
+
+@@ -251,2 +254,5 @@
+             )
++            text = ROLE_SCOPES.alert_text(
++                "cto", self.channel, text, repository=row.get("repository") or None
++            )
+             seen[key] = self.post(text[:MAX_TEXT])
+@@ -311,5 +317,6 @@
+             ]
++            text = "*Lettura aggiornamenti fallita due volte*\n" + "\n".join(lines)
+             response = self.call(
+                 "chat.postMessage",
+-                {"channel": channel, "text": "*Lettura aggiornamenti fallita due volte*\n" + "\n".join(lines)},
++                {"channel": channel, "text": ROLE_SCOPES.alert_text("cto", channel, text)},
+             )

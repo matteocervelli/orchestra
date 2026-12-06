@@ -13,6 +13,8 @@ Operator workflow: [dashboard producer](../guides/dashboard-producer.md).
 | `src/orchestra/security/artifact.py`, `bootstrap.py` | Full installed-style manifest, parser-tree/license/provenance and loaded-origin verification before producer execution. |
 | `src/orchestra/security/profiles/pilot-v1.json` | A catalog only: missing B native assets intentionally prevent activation. |
 | `scripts/` | Legacy launcher/autospawn source, inert unless explicitly invoked. |
+| `scripts/worker_done.py`, `scripts/lane_handoff.py` | H1 closure classification and H3 handoff gate composed by typed launcher exits. |
+| `src/orchestra/orchestra_permissions.py` | H5 exact role scopes used by the offline producer adapter. |
 | `tests/unit/` | Unit, contract, guard, and synthetic-fixture tests. |
 | `tests/unit/security/test_contracts.py` | Strict wire cases and the synthetic shared producer/consumer corpus, including nested lock scopes and Bandit batches. |
 | `evals/synthetic/` | Non-production evaluation cases with no live data. |
