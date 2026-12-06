@@ -221,7 +221,7 @@ def _body_heading(text: str) -> str:
 def tasks(root: Path) -> dict[str, dict[Any, Any]]:
     out = {}
     for p in sorted((root / "tasks").glob("*.md")):
-        if p.stem == "COMMON":
+        if p.stem == "COMMON" or p.name.startswith("."):
             continue
         text = p.read_text(errors="replace")
         first = (text.splitlines() or [""])[0]

@@ -17,6 +17,15 @@ def test_preserves_meaningful_parentheses(tmp_path: Path) -> None:
     assert rows["sample"]["goal"] == "Correggere le card (titoli e richieste)"
 
 
+def test_task_discovery_ignores_internal_markdown(tmp_path: Path) -> None:
+    directory = tmp_path / "tasks"
+    directory.mkdir()
+    (directory / "fixture-active.md").write_text("# Synthetic task\n")
+    (directory / ".fixture-sidecar.md").write_text("# Internal sidecar\n")
+
+    assert list(tasks(tmp_path)) == ["fixture-active"]
+
+
 def test_task_metadata_enters_internal_reader_shape(tmp_path: Path) -> None:
     directory = tmp_path / "tasks"
     directory.mkdir()
