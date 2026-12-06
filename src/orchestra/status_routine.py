@@ -95,7 +95,7 @@ def status(
     slugs.update(
         slug
         for slug, lane in previous.items()
-        if lane["state"] == "running" and _SLUG.fullmatch(slug)
+        if lane["state"] in {"running", "unknown"} and _SLUG.fullmatch(slug)
     )
     current: dict[str, LaneState] = {}
     changed: dict[str, LaneState] = {}

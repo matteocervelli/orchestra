@@ -128,14 +128,21 @@ def test_registry_unavailable_preserves_previously_running_lane(
     else:
         registry.write_text(role_registry)
     (logs / "credit.exit").write_text("EXIT=0\n")
-    snapshot = status(
-        tmp_path, "pm-ratio", first["current"], lambda *_: "unknown", not_before=0
+    previous = first["current"]
+    for _ in range(2):
+        snapshot = status(
+            tmp_path, "pm-ratio", previous, lambda *_: "unknown", not_before=0
+        )
+        assert snapshot["current"]["credit"] == {
+            "state": "unknown",
+            "exit_code": None,
+            "finished_ns": None,
+        }
+        previous = snapshot["current"]
+    finished = status(
+        tmp_path, "pm-ratio", previous, lambda *_: "interrupted", not_before=0
     )
-    assert snapshot["current"]["credit"] == {
-        "state": "unknown",
-        "exit_code": None,
-        "finished_ns": None,
-    }
+    assert finished["changed"]["credit"]["state"] == "done"
 
 
 def test_only_dedicated_regular_exit_receipts_are_read(tmp_path: Path) -> None:
