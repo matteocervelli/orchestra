@@ -38,12 +38,31 @@ prompt="Read the task file $task and do it. You are a non-interactive child of t
 cmd+=("$prompt")
 mkdir -p "$orchestra_root/logs"
 log="$orchestra_root/logs/$slug"
+stdout="$log.jsonl"
+manifest_script="$repo_root/scripts/lane_manifest.py"
+manifest_inbox=${ORCHESTRA_H6_INBOX:-}
+manifest_area=${ORCHESTRA_LANE_AREA:-}
+manifest_after_exit=":;"
+if [[ -n $manifest_inbox && -n $manifest_area ]] &&
+  allocation=$(python3 -B "$manifest_script" begin "$orchestra_root/logs" "$stdout" "$manifest_area" "$tool") &&
+  read -r run_key run_device run_inode <<<"$allocation"; then
+  stdout="$orchestra_root/logs/.h6-captures/$run_key/stdout.jsonl"
+  printf -v manifest_command '%q ' nohup python3 -B "$manifest_script" finish "$orchestra_root/logs" "$manifest_inbox" "$run_key" "$manifest_area" "$tool" "$run_device" "$run_inode"
+  manifest_after_exit="(${manifest_command} \"\$wall\" \"\$rc\" </dev/null >/dev/null 2>&1 &);"
+elif [[ -L $stdout ]]; then
+  # A previous observed run can still own the target of the log alias.
+  if stdout=$(mktemp "$orchestra_root/logs/.stdout.XXXXXX"); then
+    mv -fT -- "$stdout" "$log.jsonl" && stdout="$log.jsonl"
+  else
+    stdout="$log.unattested.$$.jsonl"
+  fi
+fi
 printf -v quoted_command '%q ' "${cmd[@]}"
 
 last_index=$(timeout 30 tmux list-windows -t orchestra -F '#{window_index}' | sort -n | tail -1)
 index=$(( ${last_index:-0} + 1 ))
 timeout 30 tmux new-window -d -t "orchestra:$index" -n "$slug" -c "$workdir" \
-  "start=\$(date +%s); $quoted_command < /dev/null > $(printf '%q' "$log.jsonl") 2> $(printf '%q' "$log.err"); rc=\$?; echo wall=\$(( \$(date +%s)-start )) >> $(printf '%q' "$log.err"); echo EXIT=\$rc >> $(printf '%q' "$log.err"); tmux kill-pane -t \$TMUX_PANE"
+  "start=\$(date +%s); $quoted_command < /dev/null > $(printf '%q' "$stdout") 2> $(printf '%q' "$log.err"); rc=\$?; wall=\$(( \$(date +%s)-start )); if printf 'wall=%s\\nEXIT=%s\\n' \"\$wall\" \"\$rc\" >> $(printf '%q' "$log.err"); then $manifest_after_exit fi; tmux kill-pane -t \$TMUX_PANE"
 
 watch="$orchestra_root/scripts/watch.sh"
 if [[ -x "$watch" ]]; then

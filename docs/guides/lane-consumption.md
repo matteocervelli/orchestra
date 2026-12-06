@@ -42,3 +42,32 @@ toward coverage. No measurement controls eligibility, approval or closure.
 Run `PYTHONPATH=src python -m pytest -q tests/unit/test_lane_consumption.py`.
 The fixtures exercise the launcher trailer, distinct provider contracts,
 missing and unreadable evidence, and aggregation with partial coverage.
+
+## Producer manifest
+
+The versioned launcher can publish a manifest for a finished lane when the
+orchestrator supplies both `ORCHESTRA_LANE_AREA` and `ORCHESTRA_H6_INBOX`.
+The area is a managed identifier supplied by the dispatcher. The launcher
+records the provider it actually dispatches. A disabled or incomplete
+configuration keeps the ordinary lane path.
+
+`scripts/lane_manifest.py begin` allocates a unique run key and a private
+stdout file before the provider starts. The customary slug log links to
+that file for live viewing. The provider writes directly to the unique file,
+so reusing the slug switches the live link without changing the prior
+capture. The publisher records the capture device and inode at allocation
+and includes the complete identity at exit. Pi has no event identity in
+the manifest.
+
+The launcher writes the adjacent `wall` and `EXIT` trailer, then attempts
+the manifest publication in a detached process. The JSON file is visible
+in the private inbox only after all contents are written. A duplicate
+with identical metadata is idempotent, and an incompatible duplicate
+leaves the first manifest intact. The exit code of the lane and pane
+closure are independent of publication success.
+
+The launcher extraction is versioned here. Installing its adapter and
+connecting the dispatcher area to the operational launcher are separate
+deployment steps. Until that adoption, legacy lanes do not publish
+manifests. The reporting timer is a separate installation and remains
+disabled until explicitly enabled.
