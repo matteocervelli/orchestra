@@ -53,47 +53,56 @@ def read_record(path: Path) -> object:
         return json.load(stream)
 
 
-def measure(path: Path, captures: Path) -> LaneConsumption | None:
-    record = read_record(path)
+def manifest_area_and_provider(record: dict[str, object], key: str) -> tuple[str, str]:
+    area, provider = record.get("area"), record.get("provider")
     if (
-        not isinstance(record, dict)
-        or type(record.get("schema")) is not int
+        type(record.get("schema")) is not int
         or record["schema"] != 1
-    ):
-        return None
-    key, area, provider = (
-        record.get(field) for field in ("run_key", "area", "provider")
-    )
-    seconds, code = record.get("duration_seconds"), record.get("exit_code")
-    if (
-        key != path.stem
+        or record.get("run_key") != key
         or not isinstance(area, str)
         or AREA.fullmatch(area) is None
         or not isinstance(provider, str)
         or provider not in PROVIDERS
-        or type(seconds) is not int
-        or seconds < 0
-        or type(code) is not int
-        or not 0 <= code <= 255
     ):
-        return None
-    stderr = io.BytesIO(f"wall={seconds}\nEXIT={code}\n".encode())
-    args = (path.stem, area, provider, stderr)
-    capture = record.get("capture")
-    if provider == "pi" or capture is None:
-        return observe_lane(*args, None)
+        raise ValueError("invalid manifest metadata")
+    return area, provider
+
+
+def exit_receipt(record: dict[str, object]) -> io.BytesIO:
+    seconds, code = record.get("duration_seconds"), record.get("exit_code")
+    if type(seconds) is not int or seconds < 0:
+        raise ValueError("invalid duration")
+    if type(code) is not int or not 0 <= code <= 255:
+        raise ValueError("invalid exit code")
+    return io.BytesIO(f"wall={seconds}\nEXIT={code}\n".encode())
+
+
+def capture_identity(capture: object, stdout: Path) -> list[int]:
     if not isinstance(capture, dict):
-        return None
-    stdout = captures / path.stem / "stdout.jsonl"
+        raise ValueError("invalid capture metadata")
     if capture.get("path") != str(stdout) or stdout.parent.is_symlink():
-        return None
+        raise ValueError("invalid capture path")
     expected = capture.get("identity")
     if (
         not isinstance(expected, list)
         or len(expected) != 5
         or any(type(value) is not int for value in expected)
     ):
+        raise ValueError("invalid capture identity")
+    return expected
+
+
+def measure(path: Path, captures: Path) -> LaneConsumption | None:
+    record = read_record(path)
+    if not isinstance(record, dict):
         return None
+    area, provider = manifest_area_and_provider(record, path.stem)
+    args = (path.stem, area, provider, exit_receipt(record))
+    capture = record.get("capture")
+    if provider == "pi" or capture is None:
+        return observe_lane(*args, None)
+    stdout = captures / path.stem / "stdout.jsonl"
+    expected = capture_identity(capture, stdout)
     try:
         descriptor = os.open(stdout, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
