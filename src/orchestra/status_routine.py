@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-_EXIT = re.compile(rb"(?:^|\n)wall=\d+\r?\nEXIT=(-?\d{1,3})\r?\n\Z")
+_EXIT = re.compile(rb"^wall=\d+\r?\nEXIT=(-?\d{1,3})\r?\n", re.MULTILINE)
+_RECEIPT_TAIL = 64 * 1024
 
 
 class LaneState(TypedDict):
@@ -53,14 +54,14 @@ def read_exit(path: Path) -> tuple[int, int] | None:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode):
             return None
-        stream.seek(max(0, before.st_size - 128))
-        match = _EXIT.search(stream.read(128))
+        stream.seek(max(0, before.st_size - _RECEIPT_TAIL))
+        matches = list(_EXIT.finditer(stream.read(_RECEIPT_TAIL)))
         after = os.fstat(stream.fileno())
-        if match and (before.st_mtime_ns, before.st_size) == (
+        if matches and (before.st_mtime_ns, before.st_size) == (
             after.st_mtime_ns,
             after.st_size,
         ):
-            return int(match[1]), after.st_mtime_ns
+            return int(matches[-1][1]), after.st_mtime_ns
     return None
 
 

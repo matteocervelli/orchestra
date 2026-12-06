@@ -111,3 +111,10 @@ def test_cli_uses_live_metadata_and_skips_stale_history(tmp_path: Path) -> None:
     payload = json.loads(result.stdout)
     assert set(payload["changed"]) == {"credit"}
     assert payload["post"]
+
+
+def test_exit_receipt_survives_normal_hook_diagnostics(tmp_path: Path) -> None:
+    logs = runtime(tmp_path, ["credit"])
+    (logs / "credit.err").write_text("wall=10\nEXIT=0\nrecord-exit: handoff recorded\n")
+    snapshot = status(tmp_path, "pm-ratio", {}, lambda *_: "interrupted", not_before=0)
+    assert snapshot["changed"]["credit"]["state"] == "done"
