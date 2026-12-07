@@ -1,0 +1,6 @@
+# Add only this object to the existing Notify app `features.shortcuts` list after GO.
+# Export and diff the live manifest before applying it; do not replace the list.
+- name: Rinomina thread
+  type: message
+  callback_id: orchestra_rename_thread_v1
+  description: Rinomina la radice di un thread dei bot Ad Limen

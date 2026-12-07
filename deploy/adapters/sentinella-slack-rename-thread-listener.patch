@@ -1,0 +1,75 @@
+--- a/scratch/slack/listener.py
++++ b/scratch/slack/listener.py
+@@ -9,4 +9,5 @@
+ import json
++import os
+ import subprocess
+ import sys
+ import time
+@@ -21,5 +22,10 @@
+ )
+ sys.path.insert(0, str(BASE / "bin"))
++from orchestra.slack_rename_thread import (
++    BotIdentity,
++    RenameThreadHandler,
++    route_interaction_after_ack,
++)
+ from orchestra_project_control.pm_slack_reservation import cmo_reserved, legacy_reserved
+ from slack_da_te import inbox_reply
+ from slack_api import call, token
+@@ -44,16 +50,37 @@
+     "chat-nexus",
+ }
+-
+-
+-def to_tmux(sess: str, text: str) -> None:
+-    subprocess.run(["tmux", "send-keys", "-t", sess + ":", "-l", text], timeout=10)
+-    time.sleep(1)
+-    subprocess.run(["tmux", "send-keys", "-t", sess + ":", "C-m"], timeout=10)
+-
+-
+-def record_choice(p: dict) -> None:
+-    """Handle authorized choices and modal comments after the socket ack."""
+-    ButtonHandler(INBOX.parent, api=call).handle(p)
+-
+-
++
++_RENAME_THREAD_HANDLER = None
++
++
++def rename_thread_handler() -> RenameThreadHandler:
++    global _RENAME_THREAD_HANDLER
++    if _RENAME_THREAD_HANDLER is None:
++        _RENAME_THREAD_HANDLER = RenameThreadHandler(
++            api_call=call,
++            expected_workspace=os.environ["ORCHESTRA_SLACK_WORKSPACE_ID"],
++            identities=(
++                BotIdentity(app="notify", user_id=ORCHESTRA),
++                BotIdentity(app="limen", user_id=LIMEN, assistant=True),
++            ),
++            audit=lambda row: print(row, flush=True),
++        )
++    return _RENAME_THREAD_HANDLER
++
++
++def to_tmux(sess: str, text: str) -> None:
++    subprocess.run(["tmux", "send-keys", "-t", sess + ":", "-l", text], timeout=10)
++    time.sleep(1)
++    subprocess.run(["tmux", "send-keys", "-t", sess + ":", "C-m"], timeout=10)
++
++
++def record_choice(p: dict) -> None:
++    """Handle authorized choices and modal comments after the socket ack."""
++    route_interaction_after_ack(
++        p,
++        rename_thread_handler,
++        lambda payload: ButtonHandler(INBOX.parent, api=call).handle(payload),
++    )
++
++
+ def pm_message(event: dict, workspace: object, event_id: object) -> bool | None:
+@@ -321,3 +348,4 @@
+ def create_client() -> SocketModeClient:
++    token("notify")  # Preload the bot token before accepting 3-second triggers.
+     client = SocketModeClient(app_token=token("notify", "app_token"))
+     client.socket_mode_request_listeners.append(handle)

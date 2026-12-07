@@ -5,6 +5,9 @@
 - `test_slack_api.py`: request encoding and injected token behavior without
   network or credential access.
 - `test_slack_thread.py`: route/thread selection with synthetic files.
+- `test_slack_rename_thread.py`: synthetic Socket Mode shortcut/modal flow,
+  authorization, provenance, immutable message remainder, assistant ownership,
+  concurrent-change rejection and at-most-once submit behavior.
 - `test_launchers.py`: launcher argument boundaries, typed H1/H3 exit gating,
   H6 receipt compatibility and one-cycle autospawn behavior with fake commands.
 - `test_role_alert_producers.py`: offline H5 patch application and allowed or
