@@ -15,6 +15,8 @@ Operator workflow: [dashboard producer](../guides/dashboard-producer.md).
 | `scripts/` | Legacy launcher/autospawn source, inert unless explicitly invoked. |
 | `scripts/worker_done.py`, `scripts/lane_handoff.py` | H1 closure classification and H3 handoff gate composed by typed launcher exits. |
 | `src/orchestra/orchestra_permissions.py` | H5 exact role scopes used by the offline producer adapter. |
+| `src/orchestra/slack_rename_thread.py`, `slack_rename_thread_context.py`, `slack_rename_thread_ui.py` | Inert message-shortcut service for authorized, provenance-checked Slack thread-root title updates. |
+| `deploy/adapters/sentinella-slack-rename-thread-*` | Separately gated listener patch and shortcut-only manifest fragment; never auto-applied. |
 | `tests/unit/` | Unit, contract, guard, and synthetic-fixture tests. |
 | `tests/unit/security/test_contracts.py` | Strict wire cases and the synthetic shared producer/consumer corpus, including nested lock scopes and Bandit batches. |
 | `evals/synthetic/` | Non-production evaluation cases with no live data. |

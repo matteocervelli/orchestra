@@ -9,6 +9,12 @@ Nexus owns orchestration and dispatch, GitHub owns backlog, and Forgejo owns CI.
 The operational Orchestra directory is an external runtime consumer and is not
 modified or read by tests.
 
+The Slack rename-thread source is an inert application service behind the
+existing Web API callable. A separate adapter patch routes the unique message
+shortcut only after the external Socket Mode listener has acknowledged it.
+Modal coordinates and bot provenance remain bound in process; the repository
+does not add a listener, token store, scheduler, or durable state authority.
+
 Typed launcher runs compose the H1 worker report and H3 handoff gate before the
 external cleanup hook. The six-argument launcher path remains ungated for
 compatibility. H5 role scopes remain a portable policy module plus an offline
