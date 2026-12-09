@@ -74,3 +74,18 @@ message interception, history sweep and polling callbacks. Nexus admits the
 event with a stable key and owns execution and capacity. Atrium stores the work
 item, and the existing Slack thread voice and reply ledger own delivery. The
 exporter preserves the original caller for rollback.
+
+## Parent restore observation
+
+Parent restore is a pure planning surface: `parent_restore` depends on typed
+contracts and never calls filesystem, process, environment, clock, network,
+provider or tmux interfaces. Frozen records carry explicit selection plus a
+host/boot/monotonic planning context. Historical bindings are not current
+presence after reboot; fresh complete observations determine absence.
+
+Observation acquisition is a separate injected boundary. It retains one Codex
+connection generation, monotonic RPC IDs, a ledger and buffers from handshake
+through exclusive acquisition leases. Metadata-only read/get/read plus a second
+host snapshot bind the observation; missing and error remain unknown, paused
+remains paused, and active metadata never issues a new turn. There is no live
+owner/provider bootstrap or executable restore in this repository.

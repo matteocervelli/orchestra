@@ -6,6 +6,10 @@ Operator workflow: [dashboard producer](../guides/dashboard-producer.md).
 | --- | --- |
 | `src/orchestra/` | Python source extracted for review and reuse. |
 | `src/orchestra/agent_channel_*.py`, `bin/agent_channel.py` | Shared agent-channel service, Notify adapter, queued CMO identity workflow, durable receipts and unmounted HTTP/CLI/MCP handlers. See the [integration guide](../guides/agent-channel.md). |
+| `src/orchestra/parent_restore_contracts.py` | Frozen parent-restore records/enums, bounded strict UTF-8 registry decoder and direct-record validation. Observation consistency rejects cross-fact claims on one physical pane even when unselected; no observational adapter or state store. |
+| `src/orchestra/parent_restore.py` | Pure opt-in dry-run planner and canonical digest/JSON renderer, with explicit contract re-exports. Exact live identity yields typed attach; verified absence permits typed open only for goal none. No commands, provider mapping, execution or implicit goal/input action. |
+| `src/orchestra/parent_restore_observation.py` | Explicit bounded acquisition from injected owner/host snapshots and an admitted protocol session, with exact enrollment, revalidation and existing planner records; no live discovery or bootstrap. |
+| `src/orchestra/codex_observation.py`, `_schemas/codex_0164/` | Pinned metadata-only consumer and in-memory session preserving handshake IDs, ledger, framing, exclusive leases and lifetime caps. No process launcher or state authority. |
 | `src/orchestra/security/contracts.py` | P1 immutable stdlib envelope records and strict bounded wire codec; no scanner or gate execution. |
 | `src/orchestra/security/profile.py`, `request.py` | Trusted bounded profile/context/runtime records and independently recomputed request/plan admission. |
 | `src/orchestra/security/inventory.py`, `lock_metadata.py`, `js_metadata.py`, `yaml_loader.py` | Pinned Git inventory and bounded uv1-r3/pnpm9/npm3 metadata/graph coverage; no resolver or host marker pruning. |

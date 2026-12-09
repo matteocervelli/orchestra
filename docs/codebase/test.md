@@ -121,3 +121,11 @@ completion may request exact owned-window closure after verified-empty drain;
 failure, unknown ownership/membership or incomplete persistence retains it.
 No worker receipt claims confirmed closure. Subreaper tracking does not prove
 completion of jobs delegated to pre-existing external daemons.
+
+Parent-restore coverage is synthetic and injected: `test_parent_restore.py`
+checks strict contracts, selection, clock/boot evidence, identity collisions and
+goal guards; `test_parent_restore_purity.py` forbids I/O and executable output;
+`test_codex_observation.py` exercises handshake, RPC ledger, leases, reconnect,
+schema pins and lifetime bounds through fake byte channels; and
+`test_parent_restore_observation.py` composes acquisition, planner and renderer.
+No live registry, provider, tmux, process or operational restore is exercised.
