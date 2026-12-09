@@ -191,6 +191,14 @@ class SlackSink:
         except OSError:
             print(line.rstrip(), file=sys.stderr)
 
+    @staticmethod
+    def _http_failure(
+        error: urllib.error.HTTPError, delay: float
+    ) -> tuple[str, float, bool]:
+        if error.code == 429:
+            delay = float(error.headers.get("Retry-After") or delay)
+        return f"HTTP {error.code}", delay, error.code < 500 and error.code != 429
+
     def call(self, method: str, args: dict, form: bool = False) -> dict:
         """One Slack API call with retries; raises SlackError."""
         last = "unknown error"
@@ -204,10 +212,8 @@ class SlackSink:
                 if last not in TRANSIENT:
                     break
             except urllib.error.HTTPError as e:
-                last = f"HTTP {e.code}"
-                if e.code == 429:
-                    delay = float(e.headers.get("Retry-After") or delay)
-                elif e.code < 500:
+                last, delay, stop = self._http_failure(e, delay)
+                if stop:
                     break
             except (
                 FileNotFoundError,

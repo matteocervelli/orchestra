@@ -259,6 +259,34 @@ def post(attachment: dict) -> bool:
     return post_orchestra(attachment)
 
 
+def failure_delivery(latest: dict, state: dict, now: datetime.datetime) -> dict:
+    failures = {
+        job: fetch_first_failure(latest["tasks"][job]) for job in latest["jobs"]
+    }
+    state.update(
+        {
+            str(latest["run"]): latest["sha"],
+            "_open": latest["run"],
+            "_start": iso(now),
+        }
+    )
+    return build_attachment(latest, failures, start=iso(now))
+
+
+def settle_nonfailure(latest: dict, state: dict, dry_run: bool) -> int:
+    if latest.get("cancelled"):
+        print("nightly: cancelled without failure; no delivery or recovery")
+        return 0
+    if state.get("_open"):
+        state.pop("_open"), state.pop("_start", None)
+        if not dry_run:
+            STATE.write_text(json.dumps(state, indent=1))
+        print("nightly: green, open marker cleared silently")
+        return 0
+    print("nightly: green, nothing open")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if (
         os.environ.get("HIMALAIA_NIGHTLY_ALERT_OWNER", "relay").strip().lower()
@@ -284,29 +312,9 @@ def main(argv: list[str] | None = None) -> int:
         if str(latest["run"]) in state:
             print(f"nightly: run {latest['run']} already reported")
             return 0
-        failures = {
-            job: fetch_first_failure(latest["tasks"][job]) for job in latest["jobs"]
-        }
-        att = build_attachment(latest, failures, start=iso(now))
-        state.update(
-            {
-                str(latest["run"]): latest["sha"],
-                "_open": latest["run"],
-                "_start": iso(now),
-            }
-        )
-    elif latest.get("cancelled"):
-        print("nightly: cancelled without failure; no delivery or recovery")
-        return 0
-    elif state.get("_open"):
-        state.pop("_open"), state.pop("_start", None)
-        if not args.dry_run:
-            STATE.write_text(json.dumps(state, indent=1))
-        print("nightly: green, open marker cleared silently")
-        return 0
+        att = failure_delivery(latest, state, now)
     else:
-        print("nightly: green, nothing open")
-        return 0
+        return settle_nonfailure(latest, state, args.dry_run)
     if args.dry_run:
         print(json.dumps(att, indent=1, ensure_ascii=False))
         return 0
