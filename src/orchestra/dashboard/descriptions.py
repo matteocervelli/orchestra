@@ -259,6 +259,27 @@ def _eligible(item: dict[Any, Any], curated: set[str], field: str) -> bool:
     )
 
 
+def _fill_field(
+    item: dict[Any, Any],
+    field: str,
+    eligible: set[str],
+    automatic: set[str],
+    recovered: dict[str, str] | None,
+) -> dict[str, str] | None:
+    if field not in eligible:
+        return None
+    if recovered and recovered.get(field):
+        item[field] = ATTRIBUTION + recovered[field]
+        return {
+            "url": item["pr"]["url"],
+            "field_sha256": _sha(item[field]),
+            "body_sha256": recovered["body_sha256"],
+        }
+    if technical_fallback(item, field) or field in automatic:
+        item[field] = MISSING[field]
+    return None
+
+
 def fill_descriptions(
     item: dict[Any, Any], curated: set[str], source_prs: list[dict[Any, Any]]
 ) -> set[str]:
@@ -275,17 +296,9 @@ def fill_descriptions(
         return set()
     recovered = recover_descriptions(item, source_prs)
     for field in FIELDS:
-        if field not in eligible:
-            continue
-        if recovered and recovered.get(field):
-            item[field] = ATTRIBUTION + recovered[field]
-            retained[field] = {
-                "url": item["pr"]["url"],
-                "field_sha256": _sha(item[field]),
-                "body_sha256": recovered["body_sha256"],
-            }
-        elif technical_fallback(item, field) or field in automatic:
-            item[field] = MISSING[field]
+        provenance = _fill_field(item, field, eligible, automatic, recovered)
+        if provenance:
+            retained[field] = provenance
     if retained:
         item["description_provenance"] = retained
     return set(retained)
