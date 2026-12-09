@@ -136,6 +136,7 @@ def test_patched_runtime_guards(
         {"worktree": str(repo)},
         {"worktree": str(worktree), "branch": "refs/heads/topic"},
     ]
+    monkeypatch.setattr(safety, "require_unreferenced", lambda *_: None)
     monkeypatch.setattr(safety, "worktree_entries", Mock(return_value=records))
     monkeypatch.setattr(safety, "merged_into_all", lambda *_: True)
     monkeypatch.setattr(safety, "runtime_blocker", lambda _: "runtime in uso")
