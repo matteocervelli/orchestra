@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import time
+from io import StringIO
 from pathlib import Path
 
 import pytest
+
+from orchestra.child_lifecycle import run_adapter_hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 SPAWN = ROOT / "scripts" / "spawn.sh"
@@ -42,6 +44,44 @@ def test_spawn_rejects_unknown_tool_without_side_effects(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
+    "slug", ["../escape", "-option", "a/b", "é", "a" * 129, "_first", "last-", "last_"]
+)
+def test_spawn_rejects_invalid_slug_before_effects(tmp_path: Path, slug: str) -> None:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    for name in (
+        "tmux",
+        "timeout",
+        "prlimit",
+        "claude",
+        "codex",
+        "pi",
+        "zsh",
+        "realpath",
+        "dirname",
+    ):
+        path = fake_bin / name
+        path.write_text("#!/bin/sh\necho forbidden-command >&2\nexit 99\n")
+        path.chmod(0o755)
+    result = run(
+        SPAWN,
+        slug,
+        "claude",
+        "model",
+        "high",
+        str(tmp_path),
+        "task.md",
+        env={
+            "ORCHESTRA_ROOT": str(tmp_path),
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        },
+    )
+    assert result.returncode == 2
+    assert "forbidden-command" not in result.stderr
+    assert not (tmp_path / "logs").exists()
+
+
+@pytest.mark.parametrize(
     "worker", [None, "impl", "review", "release", "health", "stato"]
 )
 def test_spawn_preserves_metadata_with_fake_tmux(
@@ -52,9 +92,14 @@ def test_spawn_preserves_metadata_with_fake_tmux(
     (fake_bin / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
     (fake_bin / "tmux").write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = list-windows ]; then echo 7; exit 0; fi\n'
         'printf \'%s\\n\' "$*" >> "$TMUX_CAPTURE"\n'
+        'if [ "$1" = -S ]; then shift 2; fi\n'
+        'if [ "$1" = list-windows ]; then exit 99; fi\n'
+        'if [ "$1" = new-window ]; then '
+        "printf '@17|%%29|123|456|/tmp/synthetic.sock\\n'; fi\n"
     )
+    for name in ("prlimit", "claude", "codex", "pi", "zsh", "systemctl"):
+        (fake_bin / name).write_text("#!/bin/sh\necho forbidden-command >&2\nexit 99\n")
     for path in fake_bin.iterdir():
         path.chmod(0o755)
     task = tmp_path / "task with spaces.md"
@@ -99,14 +144,21 @@ def test_spawn_preserves_metadata_with_fake_tmux(
         "start": row["start"],
     }
     command = capture.read_text()
+    request = json.loads(
+        (tmp_path / "logs" / "safe-slug.launch" / "request.json").read_text()
+    )
+    provider_command = " ".join(request["command"])
+    post_exit = request["adapter"]["post_exit"]
     assert "new-window" in command
     if worker:
         combined = report.with_name("task.md").read_text()
         assert combined.startswith(f"# Worker {worker}\n")
         assert combined.endswith("## Task\n\ntask")
-        assert "lane_handoff.py" in command
+        assert "lane_handoff.py" not in provider_command
+        assert "lane_handoff.py" in post_exit
     else:
-        assert "lane_handoff.py" not in command
+        assert "lane_handoff.py" not in provider_command
+        assert post_exit == ""
 
 
 def test_spawn_rejects_unknown_worker_without_side_effects(tmp_path: Path) -> None:
@@ -196,11 +248,10 @@ def test_spawn_h6_keeps_lane_exit_and_capture(
     fake_bin.mkdir()
     (fake_bin / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
     (fake_bin / "tmux").write_text(
-        '#!/bin/bash\ncase "$1" in\n'
-        "list-windows) echo 7 ;;\n"
-        'new-window) TMUX_PANE=fake bash -c "${!#}"; wait ;;\n'
-        "kill-pane) : ;;\n"
-        "esac\n"
+        "#!/bin/sh\n"
+        'if [ "$1" = -S ]; then shift 2; fi\n'
+        'if [ "$1" = new-window ]; then '
+        "printf '@17|%%29|123|456|/tmp/synthetic.sock\\n'; fi\n"
     )
     (fake_bin / "claude").write_text(
         "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\"}'\nexit 17\n"
@@ -210,8 +261,6 @@ def test_spawn_h6_keeps_lane_exit_and_capture(
     inbox = tmp_path / "h6-inbox"
     logs = tmp_path / "logs"
     logs.mkdir()
-    receipt = logs / "same-slug.exit"
-    receipt.write_text("EXIT=0\n")
     if not record_manifest:
         old_capture = logs / "previous.jsonl"
         old_capture.write_text("previous capture")
@@ -231,28 +280,25 @@ def test_spawn_h6_keeps_lane_exit_and_capture(
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
         },
     )
-    assert result.returncode == 0, result.stderr
-    assert "EXIT=17" in (tmp_path / "logs/same-slug.err").read_text()
-    assert receipt.read_text() == "EXIT=17\n"
-    assert receipt.stat().st_mode & 0o777 == 0o600
-    assert (
-        tmp_path / "logs/same-slug.jsonl"
-    ).read_text().strip() == '{"type":"result"}'
     if not record_manifest:
+        assert result.returncode == 2
+        assert "existing evidence" in result.stderr
         assert old_capture.read_text() == "previous capture"
         assert not inbox.exists()
         return
-    for _ in range(100):
-        records = list(inbox.glob("*.json"))
-        if records:
-            break
-        time.sleep(0.02)
-    assert len(records) == 1
-    record = json.loads(records[0].read_text())
-    assert record["provider"] == "claude"
-    assert record["area"] == "infra"
-    assert record["exit_code"] == 17
-    assert record["run_key"] == records[0].stem
+    assert result.returncode == 0, result.stderr
+    request = json.loads((logs / "same-slug.launch" / "request.json").read_text())
+    assert "lane_manifest.py" not in " ".join(request["command"])
+    assert request["adapter"]["manifest"]["area"] == "infra"
+    assert (logs / "same-slug.jsonl").is_symlink()
+    errors = StringIO()
+    run_adapter_hooks(logs / "same-slug.launch", request["adapter"], 3, 17, errors)
+    [receipt] = inbox.glob("*.json")
+    manifest = json.loads(receipt.read_text())
+    assert manifest["duration_seconds"] == 3
+    assert manifest["exit_code"] == 17
+    assert manifest["capture"]["path"] == str((logs / "same-slug.jsonl").resolve())
+    assert errors.getvalue() == ""
 
 
 @pytest.mark.parametrize(
@@ -283,12 +329,10 @@ def test_typed_lane_exit_requires_worker_criteria_and_handoff(
     fake_bin.mkdir()
     (fake_bin / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
     (fake_bin / "tmux").write_text(
-        '#!/bin/bash\ncase "$1" in\n'
-        "list-windows) echo 7 ;;\n"
-        'new-window) TMUX_PANE=fake bash -c "${!#}" & ;;\n'
-        'split-window) sleep "$WATCH_DELAY" ;;\n'
-        "kill-pane) : ;;\n"
-        "esac\n"
+        "#!/bin/sh\n"
+        'if [ "$1" = -S ]; then shift 2; fi\n'
+        'if [ "$1" = new-window ]; then '
+        "printf '@17|%%29|123|456|/tmp/synthetic.sock\\n'; fi\n"
     )
     (fake_bin / "claude").write_text(
         "#!/bin/bash\n"
@@ -353,25 +397,87 @@ def test_typed_lane_exit_requires_worker_criteria_and_handoff(
         },
     )
     assert result.returncode == 0, result.stderr
-    for _ in range(600):
-        if (tmp_path / "logs" / "synthetic-gate.err").exists() and any(
-            line.startswith("HANDOFF_GATE=")
-            for line in (tmp_path / "logs" / "synthetic-gate.err")
-            .read_text()
-            .splitlines()
-        ):
-            break
-        time.sleep(0.01)
-    receipt = (tmp_path / "logs" / "synthetic-gate.err").read_text().splitlines()
-    assert f"WORKER_CLOSURE={closure}" in receipt
-    assert f"HANDOFF_GATE={gate_status}" in receipt
-    exit_index = receipt.index(f"EXIT={provider_exit}")
-    assert receipt[exit_index - 1] == "wall=0"
-    assert receipt.index(f"HANDOFF_GATE={gate_status}") > exit_index
-    ledger = tmp_path / "logs" / "gate-exits.jsonl"
-    rows = (
-        []
-        if not ledger.exists()
-        else [json.loads(line) for line in ledger.read_text().splitlines()]
+    request = json.loads(
+        (tmp_path / "logs/synthetic-gate.launch/request.json").read_text()
     )
-    assert [row["slug"] for row in rows] == exit_rows
+    command = " ".join(request["command"])
+    post_exit = request["adapter"]["post_exit"]
+    assert "lane_handoff.py record-exit" not in command
+    assert "lane_handoff.py record-exit" in post_exit
+    assert "HANDOFF_GATE=" in post_exit
+    assert request["worker"] == "impl"
+    provider = subprocess.run(
+        request["command"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "ORCHESTRA_ROOT": str(tmp_path),
+            "READY": "1" if ready else "0",
+            "PROVIDER_EXIT": str(provider_exit),
+        },
+        check=False,
+    )
+    assert provider.returncode == provider_exit
+    error_log = tmp_path / "logs/synthetic-gate.err"
+    error_log.write_text(f"wall=1\nEXIT={provider_exit}\n")
+    with error_log.open("a") as errors:
+        run_adapter_hooks(
+            tmp_path / "logs/synthetic-gate.launch",
+            request["adapter"],
+            1,
+            provider_exit,
+            errors,
+        )
+    assert error_log.read_text().splitlines()[-1] == f"HANDOFF_GATE={gate_status}"
+    report = json.loads(Path(request["worker_report"]).read_text()) if ready else {}
+    assert report.get("status", "invalid") == closure
+    exits_path = tmp_path / "logs/gate-exits.jsonl"
+    actual_exits = (
+        [json.loads(row)["slug"] for row in exits_path.read_text().splitlines()]
+        if exits_path.exists()
+        else []
+    )
+    assert actual_exits == exit_rows
+
+
+def test_spawn_resolves_relative_task_for_prompt_metadata_and_hook(
+    tmp_path: Path,
+) -> None:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    (fake_bin / "tmux").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = new-window ]; then '
+        "printf '@17|%%29|123|456|/tmp/synthetic.sock\\n'; fi\n"
+    )
+    (fake_bin / "claude").write_text("#!/bin/sh\nexit 0\n")
+    for path in fake_bin.iterdir():
+        path.chmod(0o755)
+    task = tmp_path / "relative-task.md"
+    task.write_text("task")
+
+    result = run(
+        SPAWN,
+        "--handoff",
+        "handoff.md",
+        "relative-task",
+        "claude",
+        "exact-model",
+        "high",
+        str(tmp_path),
+        task.name,
+        env={
+            "ORCHESTRA_ROOT": str(tmp_path),
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    request = json.loads(
+        (tmp_path / "logs/relative-task.launch/request.json").read_text()
+    )
+    absolute = str(task)
+    assert request["task"] == absolute
+    assert absolute in request["command"][-1]
+    assert absolute in request["adapter"]["post_exit"]

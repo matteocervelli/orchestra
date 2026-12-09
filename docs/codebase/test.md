@@ -20,6 +20,35 @@
 - `test_lavori_aperti_cli.py`: scoped Canvas lookup/edit/readback, digest
   idempotence, invalid-input fail-closed behavior, metadata-only audit events,
   and offline application of the inactive Sentinella routine patch.
+- `test_launchers.py`: launcher argument boundaries and one-cycle autospawn
+  behavior with fake commands; slug rejection before effects and unchanged
+  compatibility metadata with formatted tmux identity output.
+- `test_child_lifecycle.py`: synthetic reservation concurrency, exact provider
+  argv, malformed identity, watcher-before-release handshake, direct exit and
+  signal results, owner/server mismatch, receipt persistence failure and abrupt
+  wrapper interruption. Fake supervision exercises zero/nonzero closure after
+  durable receipts/legacy EXIT, directory-sync failure, unavailable setup and
+  tmux failure. Transport regressions model tmux's normalization of control tabs
+  and preserve visible delimiters within socket paths. An independent strict
+  fake format evaluator executes the atomic
+  cleanup predicate against late server/owner/pane changes, including unexpected
+  and replaced watcher panes. PID sidecar cases verify existing file/dangling
+  symlink rejection before tmux, late collisions, exact worker identity schema
+  and durable publication before the fake provider; read/parse/file-sync/
+  directory-sync failures prevent provider start. Watcher cases cover source,
+  legacy, both, absent/non-executable paths and no fallback after selected
+  launch failure. These fakes do not certify the real tmux parser or import any
+  runtime dashboard/watcher consumer.
+- `test_child_supervision.py`: fake EINTR/ECHILD/WNOHANG/error and worker-invariant
+  cases, plus four real Linux tests in new disposable worker subprocesses:
+  direct exit0/7, adopted double-fork/setsid descendants that exit inside grace,
+  and live descendants that exceed the two-second proof deadline. Every fixture
+  exits on its own and is drained in its dedicated worker; no descendant is
+  killed to manufacture an empty proof. An autouse guard prohibits subreaper
+  setup in pytest. No real provider, tmux, prlimit or service is invoked.
+  Pure synthetic `/proc` cases verify field22 after comm with spaces/right
+  parentheses, invalid identity rejection and the exact documented consumer
+   schema using mocked own-PID reads.
 - `test_synthetic_evals.py`: schema and expected result checks for synthetic
   boundary cases.
 
@@ -80,3 +109,10 @@ The Slack control tests cover exact command ownership, uncertain acceptance
 before the history mark, Nexus v2 wire and bounded recovery, persisted identity
 and payload checks, voice and receipt reconciliation and hash-bound export
 against handwritten callback fixtures.
+
+Runtime deployment and real isolated-tmux acceptance: **NOT RUN by these tests**.
+The source increment never installs or mutates the operational runtime. Normal
+completion may request exact owned-window closure after verified-empty drain;
+failure, unknown ownership/membership or incomplete persistence retains it.
+No worker receipt claims confirmed closure. Subreaper tracking does not prove
+completion of jobs delegated to pre-existing external daemons.

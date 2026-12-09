@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -14,11 +15,11 @@ def test_spawn_embeds_policy_for_positional_caller(tmp_path: Path) -> None:
     fake_tmux = tmp_path / "tmux"
     fake_tmux.write_text(
         "#!/bin/bash\n"
-        'if [[ "$1" == list-windows ]]; then exit 0; fi\n'
-        r'printf "%s" "${!#}"' + "\n"
+        'if [[ "$1" == new-window ]]; then '
+        "printf '@17|%%29|123|456|/tmp/synthetic.sock\\n'; fi\n"
     )
     fake_tmux.chmod(0o755)
-    result = subprocess.run(
+    subprocess.run(
         [
             "bash",
             str(ROOT / "scripts" / "spawn.sh"),
@@ -38,20 +39,12 @@ def test_spawn_embeds_policy_for_positional_caller(tmp_path: Path) -> None:
         text=True,
         check=True,
     )
-    # Capture the prompt from the escaped command without running the harness.
-    decoded = subprocess.run(
-        [
-            "bash",
-            "-c",
-            'claude() { printf "%s" "${!#}"; }; '
-            + result.stdout.split("; ", 1)[1].split(" < /dev/null", 1)[0],
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+    request = json.loads(
+        (tmp_path / "logs/demo.launch/request.json").read_text(encoding="utf-8")
     )
-    assert POLICY.read_text().rstrip() in decoded.stdout
-    assert "Read the task file" in decoded.stdout
+    prompt = request["command"][-1]
+    assert POLICY.read_text().rstrip() in prompt
+    assert "Read the task file" in prompt
 
 
 def test_pending_go_keeps_records_and_shows_policy_only_for_pending_go(
