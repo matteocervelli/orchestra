@@ -1,0 +1,31 @@
+{
+  "action": "ensure",
+  "target": "/v1/agent-channels/ensure",
+  "body": {
+    "agent": "cmo",
+    "mode": "provision-identity",
+    "revision": "card-v1"
+  },
+  "verified_click": {
+    "event_id": "atrium-synthetic-channel-click",
+    "actor_subject": "synthetic-matteo",
+    "service_subject": "atrium",
+    "audience": "orchestra",
+    "tenant_id": "00000000-0000-0000-0000-000000000005",
+    "workspace_id": "TTEST",
+    "approved_card": {
+      "display_name": "CMO Synthetic",
+      "icon_sha256": "0ac1a7431d684438902168dba04cde8e0a0f69e60404ff02031d7fa9f43bf677"
+    }
+  },
+  "role_config": {
+    "ruoli": {
+      "cmo": {
+        "slack_agent_channel": {
+          "workspace_id": "TTEST",
+          "channel_id": "CMARKETING"
+        }
+      }
+    }
+  }
+}

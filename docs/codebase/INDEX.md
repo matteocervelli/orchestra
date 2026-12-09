@@ -5,6 +5,7 @@ Operator workflow: [dashboard producer](../guides/dashboard-producer.md).
 | Path | Responsibility |
 | --- | --- |
 | `src/orchestra/` | Python source extracted for review and reuse. |
+| `src/orchestra/agent_channel_*.py`, `bin/agent_channel.py` | Shared agent-channel service, Notify adapter, queued CMO identity workflow, durable receipts and unmounted HTTP/CLI/MCP handlers. See the [integration guide](../guides/agent-channel.md). |
 | `src/orchestra/security/contracts.py` | P1 immutable stdlib envelope records and strict bounded wire codec; no scanner or gate execution. |
 | `src/orchestra/security/profile.py`, `request.py` | Trusted bounded profile/context/runtime records and independently recomputed request/plan admission. |
 | `src/orchestra/security/inventory.py`, `lock_metadata.py`, `js_metadata.py`, `yaml_loader.py` | Pinned Git inventory and bounded uv1-r3/pnpm9/npm3 metadata/graph coverage; no resolver or host marker pruning. |
