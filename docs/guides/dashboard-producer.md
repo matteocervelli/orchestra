@@ -299,8 +299,9 @@ This SOURCE milestone does not activate identity, wire a runtime caller, migrate
 notes, normalize repository filters or project qualified result metadata. The
 bounded frozen Nexus replay proves324/207 ownership and note reachability only.
 Full same-generation pre-collapse child-card/ask/step/flag and live/archive action
-compatibility still require a separately reviewed sanitized capsule. Capture is
-not implemented and no live hook is installed.
+compatibility still require a separately reviewed sanitized capsule. The M3
+capture source is implemented as an explicit, one-shot diagnostic candidate;
+the normal exporter leaves it OFF and no live hook is installed.
 
 ## Explicit shadow handoff (SOURCE only)
 
@@ -338,8 +339,9 @@ paths are emitted. See the [M4 amendment](../specs/2026-10-27-dashboard-shadow-m
 
 ## Collector helpers in the composed source package
 
-The closed producer package includes `collector_caller.py` and
-`collector_checkpoint.py`, bringing its explicit inventory to 23 files. Their
+The closed producer package includes `collector_caller.py`,
+`collector_checkpoint.py` and the four dormant capture modules, bringing its
+explicit inventory to 30 files (29 Python modules plus the shadow pin JSON). Their
 Phase A implementation prepares bounded coverage and checkpoint results through
 injected callbacks. Ordinary storage callback failures return fixed error codes;
 cancellation remains propagated, and booleans cannot masquerade as timestamps.
@@ -349,6 +351,20 @@ requires the real caller budget, atomic storage contract, coverage and consumer
 proofs. The global budget of 25 requests, collector allowance of at most 20 and
 reserve of 5 are unchanged. Shadow capture remains default OFF; SOURCE
 persistence does not authorize runtime installation or activation.
+
+## Dormant diagnostic capture candidate
+
+`--include-capture-candidate` rewrites only the emitted SOURCE caller. It passes
+an explicitly supplied handle before collapse and, after every ordinary write
+succeeds, seals against the normalized live rows actually stored in the final
+public projection. The default remains `False`; no request discovery, provider
+call, runtime installation, retry or cleanup is added. A committed capsule is
+partial diagnostic evidence, not proof of replay completeness.
+
+The capture reader accepts only the caller-retained typed receipt and verifies
+nonce, filename, digest, byte count, device, inode, ownership and mode through
+no-follow file descriptors. Oversized containers fail with `overflow`; malformed
+or inconsistent issue/repository references fail closed before persistence.
 
 
 ### Inactive alias intent export candidate (2026-10-30)

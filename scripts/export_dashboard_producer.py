@@ -7,6 +7,7 @@ import argparse
 import ast
 import difflib
 import hashlib
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -21,6 +22,10 @@ PACKAGE_FILES = (
     "collector.py",
     "collector_caller.py",
     "collector_checkpoint.py",
+    "capture.py",
+    "capture_projection.py",
+    "capture_schema.py",
+    "capture_store.py",
     "repository.py",
     "curation.py",
     "descriptions.py",
@@ -836,6 +841,7 @@ def _bundle_sources(
     include_identity_candidate: bool,
     include_repository_compat: bool,
     include_project_ownership: bool,
+    include_capture_candidate: bool,
 ) -> dict[str, str]:
     compat_paths = {"bin/preview_recipes.py", "bin/action_dedupe.py"}
     proposed = (
@@ -851,6 +857,17 @@ def _bundle_sources(
         include_identity_candidate=include_identity_candidate,
         include_project_ownership=include_project_ownership,
     )
+    if include_capture_candidate:
+        spec = importlib.util.spec_from_file_location(
+            "capture_adapter", ROOT / "scripts/dashboard_capture_adapter.py"
+        )
+        if spec is None or spec.loader is None:
+            raise ValueError("capture adapter unavailable")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        generated["bin/workitems.py"] = helper.capture_adapters(
+            generated["bin/workitems.py"], _function, replace_symbols
+        )
     generated.update(_package_sources())
     if proposed is not None:
         _merge_proposals(generated, proposed)
@@ -878,6 +895,7 @@ def build_bundle(
     include_identity_candidate: bool = False,
     include_repository_compat: bool = False,
     include_project_ownership: bool = False,
+    include_capture_candidate: bool = False,
 ) -> dict[str, Any]:
     if type(include_project_ownership) is not bool:
         raise ValueError("project ownership selection must be bool")
@@ -904,6 +922,7 @@ def build_bundle(
         include_identity_candidate=include_identity_candidate,
         include_repository_compat=include_repository_compat,
         include_project_ownership=include_project_ownership,
+        include_capture_candidate=include_capture_candidate,
     )
     patch = []
     rows = []
@@ -940,6 +959,7 @@ def build_bundle(
         "identity_candidate": include_identity_candidate,
         "repository_compat": include_repository_compat,
         "project_ownership": include_project_ownership,
+        "capture_candidate": include_capture_candidate,
         "runtime_ready": False,
         "deferred_targets": []
         if include_identity_candidate
@@ -958,7 +978,7 @@ def build_bundle(
 
 def _bundle_snapshot(root: Path) -> dict[str, bytes]:
     manifest = json.loads((root / "manifest.json").read_text())
-    if manifest.get("identity_candidate"):
+    if manifest.get("identity_candidate") or manifest.get("capture_candidate"):
         raise ValueError("adapter delta requires core bundles")
     if manifest.get("project_ownership"):
         raise ValueError(
@@ -1053,6 +1073,7 @@ def main() -> int:
     parser.add_argument("--include-identity-candidate", action="store_true")
     parser.add_argument("--include-repository-compat", action="store_true")
     parser.add_argument("--include-project-ownership", action="store_true")
+    parser.add_argument("--include-capture-candidate", action="store_true")
     parser.add_argument("--expected-source", type=Path)
     parser.add_argument("--against-applied-bundle", type=Path)
     args = parser.parse_args()
@@ -1087,6 +1108,7 @@ def main() -> int:
         include_identity_candidate=args.include_identity_candidate,
         include_repository_compat=args.include_repository_compat,
         include_project_ownership=args.include_project_ownership,
+        include_capture_candidate=args.include_capture_candidate,
     )
     if args.against_applied_bundle:
         build_applied_delta(args.against_applied_bundle, args.output)

@@ -110,6 +110,10 @@
   ],
   "canonical_files": {
     "src/orchestra/dashboard/__init__.py": "5fbf458033b1df4fe3ffdab5f33deba3bb47da157f8f1b61adf3e5bf9186c011",
+    "src/orchestra/dashboard/capture.py": "42df883f0a606fa7d5dacef03b623d441e69dcb92687328c8b8994631ed27e72",
+    "src/orchestra/dashboard/capture_projection.py": "0dd09553e293b466cef8cf53370c9ee4397b91add5eac659c2c2aab21ee10681",
+    "src/orchestra/dashboard/capture_schema.py": "0df34cba183e8f28f54a7c1460aa2754e5cd3719961c808662d80276aae40546",
+    "src/orchestra/dashboard/capture_store.py": "f6439527720c2b7ba7f6934c5ea246dade8519bb71b822b492d1b7936c8dd6f5",
     "src/orchestra/dashboard/collector.py": "1944831ec5e73bfea0f5f86934dec1eae125ca6748d0b818338417bbe4d6a97c",
     "src/orchestra/dashboard/common.py": "9749d5d5d48347c149751d08e9679543a296fb0d2170e77614c1842a7812338a",
     "src/orchestra/dashboard/curation.py": "4ca2b7e0773ea47844366dac12f12cdae8227c369370639b780203285a14dcb8",
@@ -178,7 +182,7 @@
     "milestone": 1,
     "runtime_ready": false,
     "runtime_caller_wired": false,
-    "capture_implemented": false,
+    "capture_implemented": true,
     "change": "explicit caller-injected source ownership; conservative atomic preflight; historical target note reachability",
     "new_module": "src/orchestra/dashboard/history.py",
     "full_pre_collapse_proven": false,
@@ -420,10 +424,43 @@
     "base": "3fead2de3dfb27380d12eb5847f5f0d30aa5cb40",
     "donor_freeze_sha256": "4654d36cc1e1194dbbf413950801e23e2c820f175c4c01e9ff85f8d3d475064e",
     "donor_review_sha256": "441b92f8c68d5445e9a1ba79c8347a9b0d18059dbc2ed1dee625d77726804b45",
-    "package_files": 23,
+    "package_files": 30,
     "runtime_caller_wired": false,
     "phase_b_accepted": false,
     "composition_review": "pending"
+  },
+  "capture_m3": {
+    "contract": "docs/specs/2026-10-27-dashboard-capture-m3.md",
+    "canonical_modules": [
+      "src/orchestra/dashboard/capture_schema.py",
+      "src/orchestra/dashboard/capture_projection.py",
+      "src/orchestra/dashboard/capture.py",
+      "src/orchestra/dashboard/capture_store.py"
+    ],
+    "adapter": "scripts/dashboard_capture_adapter.py",
+    "adapter_sha256": "00e300139b0a2f901161d7440325e5dbdc239e5b7a42fd6c8ff57b98d68d47a7",
+    "exporter_sha256": "d1e25c72f4c5ca63b60c005b15e86deef2376828d582995590ffd60decdcc3ff",
+    "flag": "--include-capture-candidate",
+    "default_enabled": false,
+    "runtime_ready": false,
+    "runtime_caller_wired": false,
+    "reader_implemented": true,
+    "package_files": 30,
+    "final_projection": "normalized live rows from the successfully written public object",
+    "receipt_checks": "nonce, filename, digest, generation, board digest, byte count, device, inode, owner, mode and no-follow namespace",
+    "coverage": [
+      "tests/unit/test_dashboard_capture.py",
+      "tests/unit/test_dashboard_capture_schema.py",
+      "tests/unit/test_dashboard_capture_store.py",
+      "tests/unit/test_dashboard_runtime_export.py"
+    ],
+    "coverage_sha256": {
+      "tests/unit/test_dashboard_capture.py": "f722458959a95fff88c7aedaf5ca477dae0d3dc559a24a6daab0330e3733d7ee",
+      "tests/unit/test_dashboard_capture_schema.py": "c0ce2c47a3ce25790794f1c4c8d928e148ac6f5f4566267d67ccdeae7a9e5004",
+      "tests/unit/test_dashboard_capture_store.py": "93d4a875936b9f73ec74a5e92dfecd8a94e695512d7135324a11b7c723fd2678",
+      "tests/unit/test_dashboard_runtime_export.py": "f42bb6563600c80cb023f1e871ca16dd7b520c7a2c41b3370ea0412cbce1cf33"
+    },
+    "limits": "PARTIAL_DIAGNOSTIC only; no provider, activation, retry, cleanup or replay-completeness claim"
   },
   "project_ownership": {
     "basis": "6d9969e46b8056e1e1b792d883a7c25a365ddbab",

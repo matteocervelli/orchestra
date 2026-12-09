@@ -78,6 +78,11 @@ Dashboard regression files (`test_dashboard_*.py`) use invented tmp_path data:
   missing snapshot evidence;
 - runtime export: immutable donor hashes, canonical byte equality, thin adapter
   imports, explicit CLI inputs and separate non-ready identity candidates.
+- diagnostic capture: closed schema and recursive projection, privacy sentinels,
+  exact overflow diagnostics, repository/URL coherence, default-OFF AST hooks,
+  final normalized live projection, one-shot no-replace storage, and reader
+  rejection for wrong nonce, name, digest, byte count, device, inode, mode or
+  symlink. These are synthetic SOURCE tests and do not activate capture.
 These tests do not claim runtime activation, real API link resolution, semantic
 truth of reports or provider/network verification.
 
@@ -94,7 +99,7 @@ invented fixtures only. A separate external frozen Nexus slice exercises real
 Assembly inputs and exact-ID consumer lookup without executing full build/log
 readers; it is not committed as runtime data or claimed as full activation proof.
 
-`test_dashboard_repository_projection.py` exercises the pinned SOURCE publisher/main bodies emitted by the real exporter with synthetic data and injected writer boundaries: YourCall12, C1 aliases/negative values, live/archive/detail coherence, digest, nested references and raw audit1. Extraction origin and Python3.12 AST pins are in producer provenance. Runtime export tests require an independent explicit21 inventory and verify one merged compatibility bundle, common/helper/before-vector guards, failure before output and unchanged donor bytes. These do not certify loaded consumer old URLs or real producer builds.
+`test_dashboard_repository_projection.py` exercises the pinned SOURCE publisher/main bodies emitted by the real exporter with synthetic data and injected writer boundaries: YourCall12, C1 aliases/negative values, live/archive/detail coherence, digest, nested references and raw audit1. Extraction origin and Python3.12 AST pins are in producer provenance. Runtime export tests require the explicit 30-file inventory and verify one merged compatibility bundle, common/helper/before-vector guards, failure before output and unchanged donor bytes. These do not certify loaded consumer old URLs or real producer builds.
 
 `tests/unit/project_control/` covers synthetic healthy and inconsistent-health
 responses, remote divergence, failed/unavailable CI, listing caps, explicit point

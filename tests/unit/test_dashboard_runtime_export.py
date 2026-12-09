@@ -382,6 +382,10 @@ def test_applied_delta_uses_after_hash_and_preserves_retained_function_ast(
         "collector.py",
         "collector_caller.py",
         "collector_checkpoint.py",
+        "capture.py",
+        "capture_projection.py",
+        "capture_schema.py",
+        "capture_store.py",
         "repository.py",
         "curation.py",
         "descriptions.py",
@@ -629,13 +633,17 @@ def composition_inputs(tmp_path, monkeypatch):
     return exporter(), compat, donor, expected
 
 
-def test_composed_inventory_is_exact_26():
+def test_composed_inventory_is_exact_30():
     assert set(exporter().PACKAGE_FILES) == {
         "__init__.py",
         "common.py",
         "collector.py",
         "collector_caller.py",
         "collector_checkpoint.py",
+        "capture.py",
+        "capture_projection.py",
+        "capture_schema.py",
+        "capture_store.py",
         "curation.py",
         "descriptions.py",
         "history.py",
@@ -658,7 +666,121 @@ def test_composed_inventory_is_exact_26():
         "shadow_store.py",
         "shadow_profile_pins.json",
     }
-    assert len(exporter().PACKAGE_FILES) == 26
+    assert len(exporter().PACKAGE_FILES) == 30
+
+
+def test_capture_candidate_hooks_are_dormant_and_after_publish_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    donor = tmp_path / "donor"
+    expected = synthetic_donors(donor)
+    source = donor / "bin/workitems.py"
+    text = source.read_text().replace(
+        "    return public, out\n",
+        "    _write_compact(public, out)\n    return public, out\n",
+    )
+    text += """
+from types import SimpleNamespace
+events = []
+def _write_compact(value, path): events.append('written')
+def collapse(asm, notes, tasks): events.append('collapse'); return notes
+def build(now=1):
+    asm = SimpleNamespace(items={})
+    ctx = SimpleNamespace(notes={})
+    tk = {}
+    ctx.notes = collapse(asm, ctx.notes, tk)
+    return {'generated': '2026-10-27T00:00:00Z', 'items': []}
+def main():
+    data = build()
+    publish(data)
+"""
+    source.write_text(text)
+    expected["bin/workitems.py"] = hashlib.sha256(text.encode()).hexdigest()
+    module = exporter()
+    before = module.build_bundle(donor, tmp_path / "core", expected)
+    report = module.build_bundle(
+        donor, tmp_path / "capture", expected, include_capture_candidate=True
+    )
+    assert before.get("capture_candidate") is not True
+    assert report["capture_candidate"] and report["runtime_ready"] is False
+    result = (tmp_path / "capture/bin/workitems.py").read_text()
+    monkeypatch.syspath_prepend(str(tmp_path / "capture/bin"))
+    scope: dict[str, Any] = {}
+    exec(compile(result, "synthetic_capture_adapter", "exec"), scope)
+    scope["main"]()
+    assert scope["events"] == ["collapse", "written"]
+    scope["events"].clear()
+
+    class Hook:
+        def before_collapse(self, items: Any, now: Any) -> None:
+            scope["events"].append("before")
+
+        def after_publish(self, items: Any, generated: Any, digest: Any) -> None:
+            assert len(digest) == 64
+            scope["events"].append("sealed")
+
+    scope["main"](capture=Hook())
+    assert scope["events"] == ["before", "collapse", "written", "sealed"]
+    scope["events"].clear()
+
+    def failed_write(value: Any, path: Any) -> None:
+        raise OSError("synthetic failure")
+
+    scope["_write_compact"] = failed_write
+    with pytest.raises(OSError):
+        scope["main"](capture=Hook())
+    assert "sealed" not in scope["events"]
+
+
+def test_capture_hook_receives_final_normalized_live_projection() -> None:
+    module = exporter()
+    source = """
+def collapse(asm, notes, tasks): return notes
+def build(now=1):
+    asm = type('A', (), {'items': {}})()
+    notes = collapse(asm, {}, {})
+    return {'items': []}
+def publish(data):
+    raw_items = [item for item in data.get('items', []) if isinstance(item, dict)]
+    items = [dict(item, repo=repository_key(item['repo'])) for item in raw_items]
+    public = {'generated': '2026-10-27T00:00:00Z',
+              'items': [item for item in items if item['status'] != 'Main']}
+    snapshot_digest = 'd' * 64
+    _write_compact(public, None)
+def main():
+    data = build()
+    publish(data)
+"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "capture_adapter", ROOT / "scripts/dashboard_capture_adapter.py"
+    )
+    assert spec and spec.loader
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    changed = adapter.capture_adapters(source, module._function, module.replace_symbols)
+    seen: list[dict[str, Any]] = []
+
+    class Hook:
+        def after_publish(self, items: Any, generated: Any, digest: Any) -> None:
+            seen.extend(items)
+
+    scope = {
+        "repository_key": lambda value: value.casefold(),
+        "_write_compact": lambda *_: None,
+    }
+    exec(changed, scope)
+    scope["publish"](
+        {
+            "items": [
+                {"id": "live", "repo": "NEXUS", "status": "Doing"},
+                {"id": "terminal", "repo": "RATIO", "status": "Main"},
+            ]
+        },
+        capture=Hook(),
+    )
+    assert seen == [{"id": "live", "repo": "nexus", "status": "Doing"}]
 
 
 def test_composed_bundle_has_one_helper_same_before_vector_and_inert_donor(
