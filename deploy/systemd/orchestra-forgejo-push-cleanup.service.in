@@ -1,0 +1,14 @@
+[Unit]
+Description=Forward signed Forgejo pushes to the Orchestra worktree cleanup trigger
+
+[Service]
+Type=simple
+UMask=0077
+StateDirectory=orchestra-forgejo-push-cleanup
+StateDirectoryMode=0700
+LoadCredential=forgejo-signature:@FORGEJO_SIGNATURE_FILE@
+ExecStart=/usr/bin/python3 -B "@ORCHESTRA_SOURCE@/src/orchestra/forgejo_push_cleanup.py" --repos "@REPOSITORY_MAP@" --secret-file "%d/forgejo-signature" --trigger "@ORCHESTRA_TRIGGER@" --receipts "%S/orchestra-forgejo-push-cleanup" --port @LISTEN_PORT@
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

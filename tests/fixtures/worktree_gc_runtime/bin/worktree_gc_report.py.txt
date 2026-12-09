@@ -1,0 +1,224 @@
+"""Render read-only worktree inventory evidence and snapshot comparisons."""
+
+from collections import Counter
+import json
+from pathlib import Path
+
+CLOSING = "Nessun worktree rimosso, nessuna unita attivata"
+PROOF_KINDS = (
+    "ANTENATO_ENTRAMBI_MAIN",
+    "SQUASH_UNITO",
+    "CHERRY_TUTTO_IN_MAIN",
+    "PATCH_EQUIVALENTE",
+    "MERGE_SIMULATO_UGUALE_MAIN",
+)
+
+
+def enrich_report(report: dict, previous: dict | None = None) -> None:
+    rows = report["worktrees"]
+    report["proof_counts_by_class"] = {
+        cls: {
+            kind: sum(
+                r["class"] == cls and (r.get("proof") or {}).get("kind") == kind
+                for r in rows
+            )
+            for kind in PROOF_KINDS
+        }
+        for cls in report["counts"]
+    }
+    report["real_work_examples"] = [
+        {"worktree": r["worktree"], **f}
+        for r in rows
+        if r["class"] == "SPORCO_CON_LAVORO"
+        for f in r.get("files", [])
+        if f["type"] == "LAVORO_REALE"
+    ][:10]
+    if previous is None:
+        return
+    old = {r["worktree"]: r for r in previous["worktrees"]}
+    new = {r["worktree"]: r for r in rows}
+    report["comparison"] = {
+        "v1_counts": previous["counts"],
+        "transitions": dict(
+            Counter(
+                f"{old[p]['class']} -> {new[p]['class']}"
+                for p in old.keys() & new.keys()
+            )
+        ),
+        "new_worktrees": sorted(new.keys() - old.keys()),
+        "missing_worktrees": sorted(old.keys() - new.keys()),
+        "changed_heads": sorted(
+            p
+            for p in old.keys() & new.keys()
+            if old[p].get("head") != new[p].get("head")
+        ),
+    }
+
+
+def details(report: dict, classes: tuple[str, ...]) -> list[str]:
+    activity = report.get("activity", {})
+    lines = [
+        "",
+        "## Copertura /proc e PR",
+        "",
+        f"cwd leggibili: {activity.get('process_cwds_read', 0)}; "
+        f"inizialmente negati: {activity.get('cwd_denied_initially', 'n/d')}; "
+        f"recuperati con sudo: {activity.get('cwd_read_with_sudo', 'n/d')}; "
+        f"ancora illeggibili: {activity.get('cwd_unreadable', 'n/d')}.",
+        f"sudo -n: {activity.get('sudo_status', 'n/d')}. "
+        f"PR unite raccolte: {activity.get('pr_rows', 0)}.",
+        "La copertura PR è completa solo se non ci sono avvisi di lista incompleta. "
+        "Le PR già verificate restano prove anche se una pagina successiva fallisce.",
+        "",
+        "## Prova sufficiente usata per classe",
+        "",
+        "Conteggi esclusivi: prima prova sufficiente, senza ripetere controlli costosi. "
+        "Patch = patch cumulativa binaria con reverse-check del helper esistente; "
+        "cherry = patch-id dei singoli commit. Nessuna prova viene assunta per commit aggiuntivi.",
+        "",
+        "| Classe | Antenato | Squash unito | Cherry | Patch cumulativa |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for cls in classes:
+        counts = report.get("proof_counts_by_class", {}).get(cls, {})
+        lines.append(
+            f"| {cls} | "
+            + " | ".join(str(counts.get(k, 0)) for k in PROOF_KINDS)
+            + " |"
+        )
+    if comparison := report.get("comparison"):
+        lines += [
+            "",
+            "## Transizioni v1 → v2",
+            "",
+            f"Nuovi worktree: {len(comparison['new_worktrees'])}; "
+            f"non più registrati: {len(comparison['missing_worktrees'])}; "
+            f"HEAD cambiati: {len(comparison['changed_heads'])}. "
+            "Il confronto riflette anche l'attività concorrente; dettagli nel JSON.",
+            "",
+            "| Transizione | Worktree |",
+            "|---|---:|",
+        ]
+        lines += [
+            f"| {key} | {value} |"
+            for key, value in sorted(comparison["transitions"].items())
+        ]
+    lines += [
+        "",
+        "## Lavoro reale residuo: 10 esempi",
+        "",
+        f"SPORCO_CON_LAVORO: {report['counts'].get('SPORCO_CON_LAVORO', 0)}. "
+        "Percorsi da status --porcelain=v1 -unormal, inclusi ignorati; "
+        "le directory interamente non tracciate sono classificate come unità. "
+        "Nessun contenuto dei file locali viene letto.",
+        "",
+    ]
+    for row in report.get("real_work_examples", []):
+        lines.append(
+            f"- `{row['worktree']}`: `{row['path']}` ({row['status']}, LAVORO_REALE)"
+        )
+    return lines
+
+
+def markdown(report: dict, classes: tuple[str, ...], timer: str) -> str:
+    counts = report["counts"]
+    candidates = sum(v for k, v in counts.items() if k.startswith("REMOVIBILE_"))
+    table = "\n".join(f"| {cls} | {counts[cls]} |" for cls in classes)
+    comparison = report.get("comparison")
+    if comparison:
+        table = "\n".join(
+            f"| {cls} | {comparison['v1_counts'].get(cls, 0)} | {counts.get(cls, 0)} |"
+            for cls in classes
+        )
+    lines = f"""# Worktree GC — dry-run
+
+Registrati: {report["total"]}; somma classi: {sum(counts.values())}.
+Candidati teorici REMOVIBILE_*: {candidates}; restano: {report["total"] - candidates}.
+Il timer rimuoverebbe **0** worktree: esegue esclusivamente il dry-run.
+Tempo: {report["elapsed_seconds"]} secondi; limite superato: {report["timed_out"]}.
+
+{"| Classe | v1 | v2 |" if comparison else "| Classe | Conteggio |"}
+{"|---|---:|---:|" if comparison else "|---|---:|"}
+{table}
+
+## Comando esatto del timer
+
+```sh
+{timer}
+```
+
+Main fissati allo snapshot: `{json.dumps(report["bases"])}`.
+Nessun fetch: le prove si riferiscono ai ref locali, non certificano la freschezza dei server.
+Priorità: processo, tmux, fuori regola, recente, integrazione, lavoro locale, illeggibile.
+
+## Limiti
+
+Riferimento task: 1038 registrati, 17 con processi e 9 con tmux. Lo snapshot attuale può differire.
+Con cwd illeggibili la verifica dei processi resta incompleta: i candidati residui sono ILLEGGIBILE.
+La corrispondenza tmux usa solo nome esatto o stesso slug con suffisso -sol; nomi diversi non provano associazioni.
+Le finestre attive sono elencate nel JSON; il conteggio storico di 9 associazioni non è assunto come verificato.
+""".splitlines()
+    lines += details(report, classes)
+    lines += [
+        "",
+        *[f"- {w}" for w in report["warnings"]],
+        "",
+        "## Esclusioni vive e fuori regola",
+        "",
+    ]
+    for label, key in [
+        ("Processi (incluso checkout principale)", "processes"),
+        ("Tmux (anche quando prevale processo)", "tmux_windows"),
+    ]:
+        selected = [r for r in report["worktrees"] if r.get(key)]
+        lines += [f"### {label}: {len(selected)}", ""]
+        for row in selected:
+            detail = (
+                row[key]
+                if key != "processes"
+                else f"{len(row[key])} PID (dettaglio nel JSON)"
+            )
+            lines.append(f"- `{row['worktree']}` → {row['class']}; {key}={detail}")
+        lines.append("")
+    repo = Path(report.get("repo", ""))
+    irregular = [
+        r
+        for r in report["worktrees"]
+        if Path(r["worktree"]) != repo
+        and Path(r["worktree"]).parent != repo / ".worktrees"
+    ]
+    lines += [f"### Fuori regola (escluso checkout principale): {len(irregular)}", ""]
+    lines += [f"- `{r['worktree']}` → {r['class']}" for r in irregular]
+    for cls in classes[-2:]:
+        eligible = [r for r in report["worktrees"] if r["class"] == cls]
+        blocked = [r for r in report["worktrees"] if r.get("would_be_class") == cls]
+        lines += [
+            "",
+            f"## Esempi {cls}: {len(eligible)} ammissibili; {len(blocked)} bloccati",
+            "",
+        ]
+        sample = eligible[:20] if eligible else blocked[:20]
+        if not eligible:
+            lines += [
+                "Nessun esempio removibile verificato. Seguono solo candidati **ILLEGGIBILE**: "
+                "la prova Git non supera il blocco sulla visibilità dei processi.",
+                "",
+            ]
+        for row in sample:
+            lines.append(
+                f"- `{row['worktree']}`; classe {row['class']}; SHA `{row['head']}`; {row['proof']['kind']}"
+            )
+            lines += [f"  - `{c}`" for c in row["proof"]["checks"]]
+    lines += [
+        "",
+        "Fino a 20 esempi per gruppo; se meno, tutti quelli disponibili. "
+        "Tutti i worktree, motivi e prove sono nel JSON abbinato.",
+    ]
+    if report.get("validation"):
+        lines += [
+            "",
+            "## Consegna e verifiche",
+            "",
+            *[f"- {v}" for v in report["validation"]],
+        ]
+    return "\n".join([*lines, "", CLOSING, ""])

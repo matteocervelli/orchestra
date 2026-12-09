@@ -1,0 +1,131 @@
+"""Find configuration references before removing a worktree or release venv."""
+from __future__ import annotations
+
+import argparse
+from fnmatch import fnmatch
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import sys
+
+EXCLUDED = (
+    "!.git", "!**/.git/**", "!**/.env*", "!**/*secret*", "!**/*credential*",
+    "!**/*token*", "!**/*.pem", "!**/*.key", "!**/shadow*", "!**/gshadow*",
+    "!**/private/**", "!**/ssh/**", "!**/op/**", "!**/cryptsetup-keys.d/**",
+    "!**/letsencrypt/**", "!**/*passwd*", "!**/*password*", "!**/*auth*",
+    "!**/.npmrc", "!**/.pypirc", "!**/.netrc",
+)
+CONFIG_SUFFIXES = {".service", ".socket", ".mount", ".timer", ".path", ".conf", ".ini", ".toml", ".yml", ".yaml", ".json"}
+
+
+def config_roots() -> list[Path]:
+    roots = [Path("/etc")]
+    roots.extend(
+        Path(f"/{prefix}/systemd/{kind}")
+        for prefix in ("run", "usr/lib", "usr/local/lib", "lib")
+        for kind in ("system", "user", "transient", "generator", "generator.early", "generator.late")
+    )
+    for account in pwd.getpwall():
+        roots.extend(Path(account.pw_dir) / suffix for suffix in (
+            ".config/systemd/user", ".config/systemd/user.control", ".local/share/systemd/user",
+        ))
+    roots.extend(Path("/run/user").glob("[0-9]*/systemd"))
+    return sorted({root.resolve() for root in roots if root.is_dir()})
+
+
+def config_aliases(roots: list[Path], targets: set[Path]) -> tuple[set[str], set[Path]]:
+    references = set()
+    files = set()
+
+    def excluded(path: Path) -> bool:
+        return any(fnmatch(str(path), pattern[1:]) for pattern in EXCLUDED)
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for root in roots:
+        for directory, children, names in os.walk(root, onerror=fail, followlinks=False):
+            parent = Path(directory)
+            children[:] = [name for name in children if not excluded(parent / name)]
+            for name in (*children, *names):
+                alias = parent / name
+                if excluded(alias) or not alias.is_symlink():
+                    continue
+                destination = alias.resolve()
+                if any(destination.is_relative_to(target) for target in targets):
+                    references.add(str(alias))
+                if (not excluded(destination) and alias.suffix in CONFIG_SUFFIXES
+                        and destination.is_file()
+                        and not any(destination.is_relative_to(item) for item in roots)):
+                    files.add(destination)
+    return references, files
+
+
+def protected_matches(paths: list[Path], *, release: bool = False) -> list[str]:
+    """Return config locations only, without returning matching lines or values."""
+    targets = {candidate for path in paths for candidate in (path, path.resolve())}
+    if release:
+        targets.update(path.parent for path in tuple(targets))
+    current = [path for path in Path("/opt").glob("*/current") if path.is_symlink() or path.exists()]
+    aliases = [alias for alias in current for path in targets
+               if alias.resolve().is_relative_to(path) or path.is_relative_to(alias.resolve())]
+    if aliases:
+        return sorted(set(map(str, aliases)))
+
+    patterns = set(map(str, targets))
+    for target in targets:
+        if ".worktrees" in target.parts:
+            parts = target.parts[target.parts.index(".worktrees"):]
+            patterns.add("/".join(parts))
+    rg = shutil.which("rg")
+    if rg is None:
+        raise RuntimeError("rg non disponibile")
+    command = [rg,"--files-with-matches","--null","--hidden","--no-ignore","--fixed-strings"]
+    for pattern in EXCLUDED:
+        command.extend(("--glob", pattern))
+    for pattern in sorted(patterns):
+        command.extend(("-e", pattern))
+    roots = config_roots()
+    references, linked_configs = config_aliases(roots, targets)
+    command.extend(("--", *map(str, roots), *map(str, sorted(linked_configs))))
+    result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+    if result.returncode not in (0, 1) or result.stderr:
+        raise RuntimeError("lettura dei config incompleta")
+    references.update(os.fsdecode(path) for path in result.stdout.split(b"\0") if path)
+    return sorted(references)
+
+
+def require_unreferenced(*paths: Path, release: bool = False) -> None:
+    if os.geteuid() == 0:
+        matches = protected_matches(list(paths), release=release)
+    else:
+        command = ["sudo", "-n", "/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve())]
+        if release:
+            command.append("--release")
+        command.extend(map(str, paths))
+        result = subprocess.run(command, capture_output=True, timeout=40, check=False)
+        if result.returncode:
+            raise RuntimeError("controllo dei config non verificabile")
+        matches = json.loads(result.stdout)
+    if matches:
+        raise RuntimeError("percorso citato da " + ", ".join(matches[:4]))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("paths", nargs="+", type=Path)
+    args = parser.parse_args()
+    if not all(path.is_absolute() for path in args.paths):
+        parser.error("attesi percorsi assoluti")
+    try:
+        print(json.dumps(protected_matches(args.paths, release=args.release)))
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error) if isinstance(error, RuntimeError) else type(error).__name__) from None
+
+
+if __name__ == "__main__":
+    main()
