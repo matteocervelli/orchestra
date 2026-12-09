@@ -269,7 +269,8 @@ def _registry_url(value: str, profile: TrustedProfile) -> None:
     trusted = urlsplit(profile.bindings()["js_registry"])
     require(
         url.hostname == trusted.hostname
-        and url.port == trusted.port
+        and (443 if url.port is None else url.port)
+        == (443 if trusted.port is None else trusted.port)
         and url.path.startswith(trusted.path.rstrip("/") + "/")
         and not any(part in {".", ".."} for part in url.path.split("/"))
         and "%" not in url.path

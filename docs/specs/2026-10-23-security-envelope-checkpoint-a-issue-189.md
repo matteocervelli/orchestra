@@ -549,8 +549,9 @@ do not claim /tmp immutability, OS isolation or deployed provisioning. A Node
 interpreter absent from the concrete retained bindings remains inadmissible;
 B synthetic Python fixtures do not prove live Node provisioning.
 
-Pattern/exclusion relevance shares exact .env basename plus supported suffix
-classification. The bounded unsupported catalog detects Maven/Gradle variants,
+Pattern/exclusion relevance shares the exact `.env` basename, the `.env.` prefix
+for dotenv variants, and supported suffix classification. The bounded unsupported
+catalog detects Maven/Gradle variants,
 requirements*.txt, pylock.toml/pylock.*.toml and all previously named unsupported
 families before dependency N/A. Cleanup returns explicit reap status; missing
 reap or incomplete selector drain sets io_error independently of timeout and
@@ -595,6 +596,11 @@ process.py retains compatible explicit re-exports; no second implementation,
 provider, schema, tool or dependency is added. Its installed artifact entry is
 mandatory and covered by missing/tampered module negatives.
 
+Promotion review amendment 2026-12-09: add
+`tests/unit/security/test_review_regressions.py` to hold the bounded regression
+cases for the fixes documented in the promotion review clarification above. It
+adds no runtime surface, provider, schema, tool or dependency.
+
 - `src/orchestra/security/profile.py`
 - `src/orchestra/security/request.py`
 - `src/orchestra/security/artifact.py`
@@ -611,6 +617,7 @@ mandatory and covered by missing/tampered module negatives.
 - `tests/unit/security/test_inventory.py`
 - `tests/unit/security/test_lock_metadata.py`
 - `tests/unit/security/test_process.py`
+- `tests/unit/security/test_review_regressions.py`
 - `tests/unit/security/test_runtime_fixture.py`
 - `pyproject.toml`
 - `uv.lock`

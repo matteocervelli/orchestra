@@ -29,6 +29,16 @@ def test_pnpm_tarball_must_use_profile_registry(tmp_path: Path, url: str) -> Non
         )
 
 
+def test_pnpm_tarball_accepts_explicit_default_https_port(tmp_path: Path) -> None:
+    raw = PNPMLOCK.replace(
+        b"integrity: synthetic",
+        b"tarball: https://registry.npmjs.org:443/foo.tgz",
+    )
+    validate_js(
+        js_manifests(), "dashboard/pnpm-lock.yaml", raw, metadata_profile(tmp_path)
+    )
+
+
 @pytest.mark.parametrize(
     "limit,value", [("yaml_depth", 1), ("yaml_nodes", 3), ("blob_bytes", 64)]
 )
