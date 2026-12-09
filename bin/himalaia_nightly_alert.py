@@ -117,13 +117,14 @@ def first_failure(log: str) -> str:
 def fetch(pages: int) -> list[dict]:
     rows: list[dict] = []
     for page in range(1, pages + 1):
-        out = subprocess.run(
+        result = subprocess.run(
             ["fj", "ci", "tasks", REPO, "--limit", "50", "--page", str(page)],
             capture_output=True,
             text=True,
             timeout=60,
-        ).stdout
-        rows += parse_rows(out)
+        )
+        result.check_returncode()
+        rows += parse_rows(result.stdout)
     return rows
 
 
@@ -258,6 +259,34 @@ def post(attachment: dict) -> bool:
     return post_orchestra(attachment)
 
 
+def failure_delivery(latest: dict, state: dict, now: datetime.datetime) -> dict:
+    failures = {
+        job: fetch_first_failure(latest["tasks"][job]) for job in latest["jobs"]
+    }
+    state.update(
+        {
+            str(latest["run"]): latest["sha"],
+            "_open": latest["run"],
+            "_start": iso(now),
+        }
+    )
+    return build_attachment(latest, failures, start=iso(now))
+
+
+def settle_nonfailure(latest: dict, state: dict, dry_run: bool) -> int:
+    if latest.get("cancelled"):
+        print("nightly: cancelled without failure; no delivery or recovery")
+        return 0
+    if state.get("_open"):
+        state.pop("_open"), state.pop("_start", None)
+        if not dry_run:
+            STATE.write_text(json.dumps(state, indent=1))
+        print("nightly: green, open marker cleared silently")
+        return 0
+    print("nightly: green, nothing open")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if (
         os.environ.get("HIMALAIA_NIGHTLY_ALERT_OWNER", "relay").strip().lower()
@@ -269,7 +298,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--pages", type=int, default=20)
     args = ap.parse_args(argv)
-    latest = newest_finished(fetch(args.pages))
+    try:
+        latest = newest_finished(fetch(args.pages))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"nightly: CI query failed: {type(error).__name__}", file=sys.stderr)
+        return 1
     if not latest:
         print("nightly: no finished run")
         return 0
@@ -279,29 +312,9 @@ def main(argv: list[str] | None = None) -> int:
         if str(latest["run"]) in state:
             print(f"nightly: run {latest['run']} already reported")
             return 0
-        failures = {
-            job: fetch_first_failure(latest["tasks"][job]) for job in latest["jobs"]
-        }
-        att = build_attachment(latest, failures, start=iso(now))
-        state.update(
-            {
-                str(latest["run"]): latest["sha"],
-                "_open": latest["run"],
-                "_start": iso(now),
-            }
-        )
-    elif latest.get("cancelled"):
-        print("nightly: cancelled without failure; no delivery or recovery")
-        return 0
-    elif state.get("_open"):
-        state.pop("_open"), state.pop("_start", None)
-        if not args.dry_run:
-            STATE.write_text(json.dumps(state, indent=1))
-        print("nightly: green, open marker cleared silently")
-        return 0
+        att = failure_delivery(latest, state, now)
     else:
-        print("nightly: green, nothing open")
-        return 0
+        return settle_nonfailure(latest, state, args.dry_run)
     if args.dry_run:
         print(json.dumps(att, indent=1, ensure_ascii=False))
         return 0

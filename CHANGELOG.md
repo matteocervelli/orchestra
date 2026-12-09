@@ -18,6 +18,8 @@ All notable changes to Orchestra are documented here.
   (with environment/config overrides), retries unavailable release channels once
   on Orchestra, and clears nightly recovery silently. Nightly resolves its runtime
   root outside the working directory; a service template preserves relay settings.
+- Escape Slack control sequences in release text and fail visibly when nightly
+  CI queries fail, preserving the existing alert state.
 
 - Refresh automatic PR descriptions and their body digests when source text
   changes; recover previously missing sections while preserving curated fields.

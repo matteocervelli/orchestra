@@ -108,6 +108,7 @@ def esc(text: str) -> str:
 
 
 def to_mrkdwn(text: str) -> str:
+    text = esc(text)
     text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
     text = re.sub(r"^#{1,6}\s+(.+)$", r"*\1*", text, flags=re.M)
     return re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
@@ -118,7 +119,7 @@ def format_message(kind: str, subject: str, body: str) -> str:
     already has them)."""
     head = (
         f"{EMOJI.get(kind, ':information_source:')} "
-        f"*{LABELS.get(kind, kind)}: {subject.strip()}*"
+        f"*{esc(LABELS.get(kind, kind))}: {esc(subject.strip())}*"
     )
     body = to_mrkdwn(body.strip())
     if len(body) > MAX_BODY:
@@ -190,6 +191,14 @@ class SlackSink:
         except OSError:
             print(line.rstrip(), file=sys.stderr)
 
+    @staticmethod
+    def _http_failure(
+        error: urllib.error.HTTPError, delay: float
+    ) -> tuple[str, float, bool]:
+        if error.code == 429:
+            delay = float(error.headers.get("Retry-After") or delay)
+        return f"HTTP {error.code}", delay, error.code < 500 and error.code != 429
+
     def call(self, method: str, args: dict, form: bool = False) -> dict:
         """One Slack API call with retries; raises SlackError."""
         last = "unknown error"
@@ -203,10 +212,8 @@ class SlackSink:
                 if last not in TRANSIENT:
                     break
             except urllib.error.HTTPError as e:
-                last = f"HTTP {e.code}"
-                if e.code == 429:
-                    delay = float(e.headers.get("Retry-After") or delay)
-                elif e.code < 500:
+                last, delay, stop = self._http_failure(e, delay)
+                if stop:
                     break
             except (
                 FileNotFoundError,
