@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import shutil
 import subprocess
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -50,10 +51,11 @@ def checkout(
     trigger = tmp_path / "post-merge.sh"
     trigger.write_text(
         "#!/bin/sh\n"
-        'test "$1" = --after-push && test "$2" = mirror/fixture || exit 2\n'
-        f'actual=$(git ls-remote --heads "{bare}" "$3") || exit 2\n'
-        'test "${actual%%[[:space:]]*}" = "$4" || exit 2\n'
-        f'printf "%s %s\\n" "$3" "$4" >> "{calls}"\n'
+        'test "$1" = --after-push && test "$2" = forge/fixture || exit 2\n'
+        'test "$3" = mirror/fixture || exit 2\n'
+        f'actual=$(git ls-remote --heads "{bare}" "$4") || exit 2\n'
+        'test "${actual%%[[:space:]]*}" = "$5" || exit 2\n'
+        f'printf "%s %s\\n" "$4" "$5" >> "{calls}"\n'
     )
     trigger.chmod(0o700)
     receipts = tmp_path / "receipts"
@@ -173,3 +175,28 @@ def test_concurrent_retries_invoke_trigger_once(
         ]
         assert sorted(result.result()[0] for result in results) == [200, 202]
     assert calls.read_text().splitlines() == [f"refs/heads/main {sha}"]
+
+
+@pytest.mark.skipif(
+    shutil.which("systemd-analyze") is None, reason="systemd-analyze unavailable"
+)
+def test_systemd_service_verifies(tmp_path: Path) -> None:
+    template = (
+        Path(__file__).resolve().parents[2]
+        / "deploy/systemd/orchestra-forgejo-push-cleanup.service.in"
+    ).read_text()
+    service = tmp_path / "orchestra-forgejo-push-cleanup.service"
+    service.write_text(
+        template.replace("@FORGEJO_SIGNATURE_FILE@", str(tmp_path / "secret"))
+        .replace("@ORCHESTRA_SOURCE@", str(tmp_path / "source"))
+        .replace("@REPOSITORY_MAP@", str(tmp_path / "repos.json"))
+        .replace("@ORCHESTRA_TRIGGER@", str(tmp_path / "trigger"))
+        .replace("@LISTEN_PORT@", "8766")
+    )
+    result = subprocess.run(
+        ["systemd-analyze", "verify", "--man=no", str(service)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

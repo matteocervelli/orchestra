@@ -30,7 +30,9 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends systemd python3
           command -v systemd-analyze
-      - name: Verify the H6 unit pair
+      - name: Verify systemd units
         run: |
           umask 022
-          uv run --frozen pytest -q -rs tests/unit/test_lane_collector.py::test_systemd_units_verify
+          uv run --frozen pytest -q -rs \
+            tests/unit/test_lane_collector.py::test_systemd_units_verify \
+            tests/unit/test_forgejo_push_cleanup.py::test_systemd_service_verifies

@@ -98,7 +98,14 @@ class Receiver:
                 os.close(directory)
             try:
                 result = subprocess.run(
-                    [str(self.trigger), "--after-push", self.repos[repo], ref, sha],
+                    [
+                        str(self.trigger),
+                        "--after-push",
+                        repo,
+                        self.repos[repo],
+                        ref,
+                        sha,
+                    ],
                     check=False,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,

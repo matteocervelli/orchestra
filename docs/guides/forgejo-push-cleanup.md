@@ -14,7 +14,8 @@ valore, ad esempio `{"forge/fixture":"mirror/fixture"}`. Il gestore del
 canary verifica che il checkout risolto dal nome GitHub abbia come unico remoto
 Forgejo la chiave corrispondente. L'unit riceve la chiave HMAC come credenziale
 systemd e invoca il percorso assoluto del wrapper operativo mediante
-`--after-push <github-owner/repo> <ref> <SHA>`. Il wrapper verifica lo SHA
+`--after-push <forgejo-owner/repo> <github-owner/repo> <ref> <SHA>`. Il wrapper
+verifica che entrambe le identità corrispondano ai remoti del checkout e lo SHA
 sul remoto Forgejo e il job usa il lock e i report del GC esistente. Dimensionare
 il timeout di Forgejo e del proxy a 100 secondi per la verifica sincrona
 (copre il limite di 90 secondi del wrapper più il controllo del riferimento).
@@ -41,12 +42,11 @@ anche il retry e impedisce un secondo enqueue per la stessa identità.
 
 ## Delta di promozione
 
-Il candidato è in HOLD. Il delta sorgente con SHA-256
-`26ab850df3899aa2d9b7719fb1b9aabffcf72304713bc46545b2503d78ed9e02`
-è stato riallineato su Orchestra Forgejo `main` a
-`a4bc10fe3246de2b2f596cd07b4b49b1917c6533`, che include la PR Forgejo
-#20 tramite il merge `d899d0c`. Il riallineamento non modifica il launcher
-gestito `scripts/spawn.sh` né i relativi test introdotti successivamente.
+Il candidato è riallineato su Orchestra Forgejo `main` a
+`edb9152175dce9f6d7b741d51e5d0651cb77258c`. La patch operativa ha SHA-256
+`7b2a26e41e6be7976384b7701bc3db42ce3f00754fdb975228372037a91d5f27`.
+Il riallineamento non modifica il launcher gestito `scripts/spawn.sh` né i
+relativi test introdotti successivamente.
 
 La lettura autenticata dei soli metadati webhook del repository, eseguita il
 2026-12-06 senza consegna di prova, ha restituito un elenco vuoto. Nessun
@@ -85,9 +85,11 @@ PYTHONPATH=src ORCHESTRA_TEST_GC_RUNTIME_SOURCE=/path/to/runtime-source-snapshot
   tests/unit/test_worktree_gc_runtime_patch.py
 ```
 
-I test ordinari usano fixture sintetiche. Con lo snapshot donatore, il test
-aggiuntivo applica la patch a una directory temporanea e intercetta le
-invocazioni di rimozione in memoria.
+Il test della patch usa per default lo snapshot operativo corrente in
+`/data/dev/artifacts/orchestra`; la CI deve montarlo nello stesso percorso oppure
+impostare `ORCHESTRA_TEST_GC_RUNTIME_SOURCE` su una copia con i digest attesi.
+La prova applica la patch a una directory temporanea e intercetta le invocazioni
+di rimozione in memoria.
 
 Dopo il GO, configurare un solo repository pilota e verificare prima con il
 trigger in simulazione. Controllare una consegna ammessa per ciascuna famiglia

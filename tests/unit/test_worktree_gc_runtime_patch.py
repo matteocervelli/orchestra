@@ -1,4 +1,4 @@
-"""Optional rehearsal against a separately supplied runtime source snapshot."""
+"""Mandatory rehearsal against the pinned operational runtime source."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from orchestra import worktree_gc_gates
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_DIGESTS = {
     "cleanup_safety.py": (
-        "11ae1108f482b3107ecf67baec0adb91d7b0b263373fbfbdd572ce0b4e229863"
+        "7fef7af2640b2cfc999f8569b3603e8161f5c72301c5daf89210799852e592af"
     ),
-    "post_merge.py": "f8451380d0d109098d838706a8ec51bfc37176664b3c044395b55c4020b90cad",
+    "post_merge.py": "442da7b4f3b9d8918efc6ef87e6b07a16574f2d786a8dbab51baf947febf9e77",
     "worktree_gc.py": (
         "867a005aa79be983a0ff966ce9b30ef9c630bb94bfb3e9c7e77863a61a51e222"
     ),
@@ -32,12 +32,16 @@ RUNTIME_DIGESTS = {
 def test_patched_runtime_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    base = os.environ.get("ORCHESTRA_TEST_GC_RUNTIME_SOURCE")
-    if not base:
-        pytest.skip("set ORCHESTRA_TEST_GC_RUNTIME_SOURCE to the donor source snapshot")
+    base = os.environ.get(
+        "ORCHESTRA_TEST_GC_RUNTIME_SOURCE", "/data/dev/artifacts/orchestra"
+    )
     binaries = tmp_path / "bin"
     binaries.mkdir()
-    others = ("post_merge_cleanup.py", "worktree_gc_report.py")
+    others = (
+        "cleanup_config_paths.py",
+        "post_merge_cleanup.py",
+        "worktree_gc_report.py",
+    )
     for filename in (*RUNTIME_DIGESTS, *others):
         source = Path(base) / "bin" / filename
         if filename in RUNTIME_DIGESTS:
@@ -45,8 +49,8 @@ def test_patched_runtime_guards(
                 hashlib.sha256(source.read_bytes()).hexdigest()
                 == RUNTIME_DIGESTS[filename]
             )
-        shutil.copyfile(source, binaries / filename)
-    shutil.copyfile(Path(worktree_gc_gates.__file__), binaries / "worktree_gc_gates.py")
+        shutil.copy2(source, binaries / filename)
+    shutil.copy2(Path(worktree_gc_gates.__file__), binaries / "worktree_gc_gates.py")
     patch = ROOT / "deploy/patches/worktree-gc-gates.patch"
     for mode in [("--check",), ()]:
         subprocess.run(["git", "apply", *mode, str(patch)], check=True, cwd=tmp_path)
@@ -149,7 +153,7 @@ def test_patched_runtime_guards(
     assert call(repo, "worktree", "remove", str(worktree)) not in git.call_args_list
     monkeypatch.setattr(safety, "runtime_blocker", lambda _: None)
     monkeypatch.setattr(
-        safety, "worktree_entries", Mock(side_effect=[records, records[:1]])
+        safety, "worktree_entries", Mock(side_effect=[records, records, records[:1]])
     )
     result = safety.remove_local(
         repo, "topic", [head], cwds={}, windows=[], worktree=worktree, bundled_head=head
@@ -162,15 +166,53 @@ def test_patched_runtime_guards(
     assert all("--force" not in invocation.args for invocation in git.call_args_list)
     assert worktree.exists()
 
+    switched = [
+        records[0],
+        {"worktree": str(worktree), "branch": "refs/heads/protected"},
+    ]
+    monkeypatch.setattr(
+        safety, "worktree_entries", Mock(side_effect=[records, switched])
+    )
+    git.reset_mock()
+    result = safety.remove_local(
+        repo, "topic", [head], cwds={}, windows=[], worktree=worktree, bundled_head=head
+    )
+    assert result["motivo"] == "Ramo del worktree cambiato"
+    assert call(repo, "worktree", "remove", str(worktree)) not in git.call_args_list
+
     enqueue = Mock()
-    monkeypatch.setattr(post_merge, "find_target", lambda *_: object())
+    monkeypatch.setattr(
+        post_merge, "find_target", lambda *_: Mock(forgejo_repo="forge/fixture")
+    )
     monkeypatch.setattr(post_merge, "activity", lambda: ({}, []))
     monkeypatch.setattr(post_merge, "post_merge", lambda *_, **__: {"ok": True})
     monkeypatch.setattr(post_merge, "enqueue_cleanup", enqueue)
     assert post_merge.main(["mirror/fixture", "20", head]) == 0
     enqueue.assert_not_called()
     assert (
-        post_merge.main(["--after-push", "mirror/fixture", "refs/heads/main", head])
+        post_merge.main(
+            [
+                "--after-push",
+                "forge/fixture",
+                "mirror/fixture",
+                "refs/heads/main",
+                head,
+            ]
+        )
         == 0
     )
     enqueue.assert_called_once()
+    enqueue.reset_mock()
+    assert (
+        post_merge.main(
+            [
+                "--after-push",
+                "forge/other",
+                "mirror/fixture",
+                "refs/heads/main",
+                head,
+            ]
+        )
+        == 2
+    )
+    enqueue.assert_not_called()
