@@ -19,23 +19,22 @@ class GateError(RuntimeError):
     """The cleanup precondition could not be verified."""
 
 
+def pull_identity(row: Any) -> tuple[str, str, str]:
+    try:
+        values = row["head"]["ref"], row["head"]["sha"], row["base"]["ref"]
+    except (KeyError, TypeError) as exc:
+        raise GateError("Metadati PR incompleti") from exc
+    head_ref, head_sha, base_ref = values
+    valid_refs = all(isinstance(ref, str) and ref for ref in (head_ref, base_ref))
+    if not valid_refs or not isinstance(head_sha, str) or not OID.fullmatch(head_sha):
+        raise GateError("Metadati PR non validi")
+    return head_ref, head_sha, base_ref
+
+
 def open_pr_conflict(rows: list[Any], branch: str, head: str) -> bool:
     conflict = False
     for row in rows:
-        try:
-            head_ref, head_sha = row["head"]["ref"], row["head"]["sha"]
-            base_ref = row["base"]["ref"]
-        except (KeyError, TypeError) as exc:
-            raise GateError("Metadati PR incompleti") from exc
-        if not (
-            isinstance(head_ref, str)
-            and head_ref
-            and isinstance(base_ref, str)
-            and base_ref
-            and isinstance(head_sha, str)
-            and OID.fullmatch(head_sha)
-        ):
-            raise GateError("Metadati PR non validi")
+        head_ref, head_sha, base_ref = pull_identity(row)
         conflict |= head_sha == head or bool(branch and branch in {head_ref, base_ref})
     return conflict
 

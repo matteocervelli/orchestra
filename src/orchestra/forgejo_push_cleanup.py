@@ -20,6 +20,28 @@ REF = re.compile(r"refs/heads/(?:main|release(?:/[^\s]+)?)")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_BODY = 2 * 1024 * 1024
 Result = tuple[int, str]
+Delivery = tuple[str, str, str]
+
+
+def signed(secret: bytes, signature: str, body: bytes) -> bool:
+    return (
+        len(signature) == 64
+        and signature.isascii()
+        and hmac.compare_digest(signature, hmac.digest(secret, body, "sha256").hex())
+    )
+
+
+def parse_delivery(body: bytes) -> Delivery | None:
+    try:
+        payload = json.loads(body)
+        values = (
+            payload["repository"]["full_name"],
+            payload["ref"],
+            payload["after"],
+        )
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return values if all(isinstance(value, str) for value in values) else None
 
 
 class Receiver:
@@ -32,26 +54,14 @@ class Receiver:
         self.receipts = receipts
 
     def receive(self, event: str, signature: str, body: bytes) -> Result:
-        if (
-            len(signature) != 64
-            or not signature.isascii()
-            or not hmac.compare_digest(
-                signature, hmac.digest(self.secret, body, "sha256").hex()
-            )
-        ):
+        if not signed(self.secret, signature, body):
             return 403, "firma_non_valida"
         if event != "push":
             return 200, "saltato"
-        try:
-            payload = json.loads(body)
-            repo = payload["repository"]["full_name"]
-            ref, sha = payload["ref"], payload["after"]
-        except (ValueError, KeyError, TypeError, RecursionError):
+        delivery = parse_delivery(body)
+        if delivery is None:
             return 400, "payload_non_valido"
-        if not (
-            isinstance(repo, str) and isinstance(ref, str) and isinstance(sha, str)
-        ):
-            return 400, "payload_non_valido"
+        repo, ref, sha = delivery
         if repo not in self.repos or not REF.fullmatch(ref) or sha == "0" * 40:
             return 200, "saltato"
         if not SHA.fullmatch(sha):
