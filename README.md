@@ -55,3 +55,10 @@ regression gate; it does not alter the installed dashboard or Python CI.
 The [project ownership SOURCE contract](docs/specs/2026-10-28-dashboard-project-ownership.md)
 documents the inactive explicit-scope classifier, UNKNOWN representation and
 complete-vector export gate.
+
+The [persistent open-work inventory guide](docs/guides/persistent-open-work-inventory.md)
+documents the explicit repository config, deterministic local report, scoped
+Slack Canvas readback, and CTO-gated reuse of the existing Sentinella scheduler.
+
+Read-only project-control evidence is available through the declared `controllo`
+entrypoint; see [configuration, checkout invocation and limits](docs/guides/project-control.md).

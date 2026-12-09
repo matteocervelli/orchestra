@@ -1,0 +1,10 @@
+# Invented values for the existing Slack service. Keep the active file external.
+enabled = false
+project = "ratio"
+channel = "C012SYNTH01"
+thread_ts = "1000000000.000001"
+user = "U012SYNTH01"
+command_revision = "example-immutable-collector-revision"
+config_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+executable = "/opt/example/bin/controllo"
+collector_config = "/etc/example/ratio.toml"

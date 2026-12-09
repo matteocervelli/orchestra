@@ -13,6 +13,9 @@ dependencies = [
   "PyYAML==6.0.3", # Restricted pure-Python loader, not a new YAML parser.
 ]
 
+[project.scripts]
+controllo = "orchestra.project_control.cli:main"
+
 [dependency-groups]
 dev = [
   "bandit>=1.8.6,<2",

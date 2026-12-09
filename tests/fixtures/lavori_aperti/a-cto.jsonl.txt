@@ -1,0 +1,8 @@
+{"event_id":"hold-answered","ts":"2026-12-06T09:00:00+00:00","da":"pm-demo","tipo":"HOLD","slug":"answered-work","testo":"HOLD synthetic fixture"}
+{"event_id":"answered-follow-up","ts":"2026-12-06T09:30:00+00:00","da":"cto","tipo":"decisione","slug":"answered-work","related_event_ids":["hold-answered"]}
+{"event_id":"hold-open","ts":"2026-12-06T10:00:00+00:00","da":"pm-demo","tipo":"blocco","slug":"stalled-work","testo":"Synthetic fixture is on HOLD"}
+{"event_id":"go-open","ts":"2026-12-06T11:00:00+00:00","da":"pm-demo","tipo":"demo-full-green-go-request","repo":"example/open"}
+{"event_id":"go-answered","ts":"2026-12-06T11:10:00+00:00","da":"pm-demo","tipo":"richiesta-go","repo":"example/done"}
+{"event_id":"go-decision","ts":"2026-12-06T11:20:00+00:00","da":"cto","tipo":"go-approved","repo":"example/done","related_event_ids":["go-answered"]}
+{malformed
+[]

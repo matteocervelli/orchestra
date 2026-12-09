@@ -42,3 +42,35 @@ capture and returns only the caller's lane ID, area, actual runtime, and measure
 tokens. `aggregate_by_area` adds available measurements and reports how many
 lanes supplied each metric. See the [capture contract and synthetic
 verification](../guides/lane-consumption.md).
+
+## Persistent open-work inventory
+
+The open-work CLI composes three bounded helpers: repository/forge metadata,
+lane and CTO-queue metadata, and deterministic delivery. It receives repository
+paths through a runtime-only versioned config and does not discover machine roots.
+Lane collection uses liveness plus bounded `.exit` receipts and never opens lane
+logs. Queue text may classify GO/HOLD state but only identifiers and counts leave
+the acquisition boundary.
+
+Local delivery is an atomic replace of one scratch Markdown file. Optional Slack
+delivery first resolves the operator-pinned dedicated Canvas code block, performs
+one section-scoped change, and proves the content digest through lookup readback.
+Sentinella remains the sole scheduler through an inactive routine adapter; no
+runtime activation is part of the repository change.
+
+## Project control
+
+Project control is an opt-in source adapter with injected command/HTTP transports
+and clock. Default collection emits stdout only. Eleven dimensions retain
+explicit unavailable/unconfigured states; health and tracker metadata never
+certify functional delivery. Existing runtime consumers retain scheduling,
+locking, state and publication ownership.
+Snapshot adapters preserve source time separately from observation time. Manual
+baseline points preserve original provenance without acquiring completion or
+approval authority. Expired or incomplete evidence remains explicitly unverified.
+
+The disabled-by-default Slack control bridge composes the existing after-ACK
+message interception, history sweep and polling callbacks. Nexus admits the
+event with a stable key and owns execution and capacity. Atrium stores the work
+item, and the existing Slack thread voice and reply ledger own delivery. The
+exporter preserves the original caller for rollback.

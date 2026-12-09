@@ -17,6 +17,7 @@ Operator workflow: [dashboard producer](../guides/dashboard-producer.md).
 | `src/orchestra/orchestra_permissions.py` | H5 exact role scopes used by the offline producer adapter. |
 | `src/orchestra/slack_rename_thread.py`, `slack_rename_thread_context.py`, `slack_rename_thread_ui.py` | Inert message-shortcut service for authorized, provenance-checked Slack thread-root title updates. |
 | `deploy/adapters/sentinella-slack-rename-thread-*` | Separately gated listener patch and shortcut-only manifest fragment; never auto-applied. |
+| `src/orchestra/open_work*.py`, `bin/lavori_aperti.py` | Metadata-only open-work acquisition, deterministic report delivery, and the inactive CLI adapter. |
 | `tests/unit/` | Unit, contract, guard, and synthetic-fixture tests. |
 | `tests/unit/security/test_contracts.py` | Strict wire cases and the synthetic shared producer/consumer corpus, including nested lock scopes and Bandit batches. |
 | `evals/synthetic/` | Non-production evaluation cases with no live data. |
@@ -25,6 +26,12 @@ Operator workflow: [dashboard producer](../guides/dashboard-producer.md).
 
 There is no application database, service entrypoint, deploy automation, or
 runtime data directory in this repository.
+
+The persistent open-work collector is an inert consumer of explicit repository,
+lane-receipt, and CTO-queue metadata. Its only prepared schedule change is an
+unapplied `*/30` routine patch for the existing Sentinella; it creates no
+scheduler, timer, workflow, or durable state authority. See the
+[operator guide](../guides/persistent-open-work-inventory.md).
 
 Checkpoint A adds foundations, not scanner adapters or a security gate. A valid
 installed-style synthetic request reaches a fixed producer-unavailable exit2;
@@ -56,3 +63,15 @@ the donor tree and never applies them. See the
 [relative donor provenance](../provenance/dashboard-card-producer-20261027.json).
 
 Public repository projection reuses `dashboard/repository.py` from ROOT, with no new registry. The existing exporter can produce one explicitly requested producer+repository compatibility bundle. Its fixed package inventory is26 (including the dormant R1 history helper). See `docs/specs/2026-10-27-dashboard-public-repository-projection.md`.
+
+`src/orchestra/project_control/` adds explicit-config, read-only project evidence
+collection and a bounded Slack/JSON/detail CLI. It has no scheduler, storage or
+publication authority; see [project control](../guides/project-control.md).
+`project_control/snapshots.py` adapts explicitly configured existing reports with
+bounded reads, evidence freshness and conservative schema/coverage admission.
+
+`project_control/slack_bridge.py` owns exact Slack admission and persisted result
+validation. `nexus_port.py` connects the public Nexus helpers and bounds role
+scans. `slack_runtime.py` composes the existing listener, sweep and reply callbacks.
+`scripts/export_project_control_slack.py` emits the hash-bound one-insertion review
+bundle. See the [Slack control guide](../guides/project-control-slack-agent.md).

@@ -14,6 +14,12 @@
   H6 receipt compatibility and one-cycle autospawn behavior with fake commands.
 - `test_role_alert_producers.py`: offline H5 patch application and allowed or
   denied fake-Slack transport behavior for all three producer fixtures.
+- `test_open_work.py`: synthetic Git/worktree and forge acquisition, bounded lane
+  receipts, pending GO/stale HOLD correlation, malformed queue rows, partial
+  forge failures, and deterministic atomic report writes.
+- `test_lavori_aperti_cli.py`: scoped Canvas lookup/edit/readback, digest
+  idempotence, invalid-input fail-closed behavior, metadata-only audit events,
+  and offline application of the inactive Sentinella routine patch.
 - `test_synthetic_evals.py`: schema and expected result checks for synthetic
   boundary cases.
 
@@ -60,3 +66,17 @@ Assembly inputs and exact-ID consumer lookup without executing full build/log
 readers; it is not committed as runtime data or claimed as full activation proof.
 
 `test_dashboard_repository_projection.py` exercises the pinned SOURCE publisher/main bodies emitted by the real exporter with synthetic data and injected writer boundaries: YourCall12, C1 aliases/negative values, live/archive/detail coherence, digest, nested references and raw audit1. Extraction origin and Python3.12 AST pins are in producer provenance. Runtime export tests require an independent explicit21 inventory and verify one merged compatibility bundle, common/helper/before-vector guards, failure before output and unchanged donor bytes. These do not certify loaded consumer old URLs or real producer builds.
+
+`tests/unit/project_control/` covers synthetic healthy and inconsistent-health
+responses, remote divergence, failed/unavailable CI, listing caps, explicit point
+provenance, malformed configuration, CLI modes/exit codes, no output-file writes,
+process/output/HTTP limits and the shared collection budget. Live smoke remains
+separate from tests and does not certify runtime installation.
+Snapshot regressions add freshness, future/missing timestamps, identity and
+schema rejection, partial audit coverage, nested subcheck gates, restricted
+metadata, source immutability and manual baselines without network requests.
+
+The Slack control tests cover exact command ownership, uncertain acceptance
+before the history mark, Nexus v2 wire and bounded recovery, persisted identity
+and payload checks, voice and receipt reconciliation and hash-bound export
+against handwritten callback fixtures.

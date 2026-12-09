@@ -1,0 +1,49 @@
+version = 1
+project = "example"
+repository_path = "/srv/projects/example"
+github_repo = "example/example"
+forgejo_repo = "example/example"
+forgejo_remote = "fj"
+health_url = "https://example.test/api/v1/health"
+owner = "Project owner"
+timeout_seconds = 15
+
+[[points]]
+id = "requested-work"
+dimension = "roadmap"
+title = "Work requested in the original discussion"
+kind = "github_issue"
+number = 42
+original_source = "https://example.test/discussion"
+owner = "Project owner"
+
+[[points]]
+id = "original-manual-point"
+dimension = "roadmap"
+title = "Original work requiring current evidence"
+kind = "manual"
+original_source = "https://example.test/discussion"
+owner = "Project owner"
+
+[sources.previews]
+path = "/operator/reports/previews.json"
+format = "preview_registry"
+project_key = "example"
+
+[sources.security]
+path = "/operator/reports/example-health.md"
+format = "health_markdown"
+
+[sources.deps]
+path = "/operator/reports/example-health.md"
+format = "health_markdown"
+
+[sources.cleanup]
+path = "/operator/reports/example-cleanup.json"
+format = "cleanup_json"
+
+[sources.performance]
+path = "/operator/reports/database-capture.json"
+format = "postgres_aggregate"
+project_key = "example"
+max_age_seconds = 129600

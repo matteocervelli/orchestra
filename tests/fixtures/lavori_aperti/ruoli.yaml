@@ -1,0 +1,12 @@
+ruoli:
+  ingegnere-sistema:
+    sessione: chat-sistemi
+    canali: ["#infra C0CFFVCS4U9"]
+    possiede:
+      [
+        CI e runner,
+        thread stato-ci e piano-infra-completo,
+      ]
+    routine: []
+    chiede_a_cto:
+      [deploy di app, lane oltre il tetto, cose che toccano un prodotto]

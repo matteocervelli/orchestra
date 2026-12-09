@@ -1,0 +1,13 @@
+--- a/ruoli.yaml
++++ b/ruoli.yaml
+@@ -8,4 +8,9 @@
+         thread stato-ci e piano-infra-completo,
+       ]
+-    routine: []
++    routine:
++      - id: lavori-aperti-30min
++        quando: "*/30 * * * *"
++        canale: C0CFFVCS4U9
++        scadenza_min: 25
++        testo: "Dopo GO CTO esplicita, esegui una sola volta python3 -B bin/lavori_aperti.py --runtime-root . --repository-config scratch/lavori-aperti-repositories.json --publish-canvas --canvas-id F0CQR3R8DG8. Usa la Sentinella esistente; non creare cron o timer. Se fallisce, segnala solo fonte, codice e conteggi: nessun corpus o log cliente."
+     chiede_a_cto:
