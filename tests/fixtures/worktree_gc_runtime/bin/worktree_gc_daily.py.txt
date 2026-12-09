@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Daily worktree GC over the seven repos; one summary line per class to the CTO inbox.
+
+Default is dry-run; --exec removes only class A (see worktree_gc.is_class_a).
+Repos run one after the other, never in parallel.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from worktree_gc import is_class_a
+
+ROOT = Path(__file__).resolve().parents[1]
+REPOS = {
+    "tessera": Path("/data/dev/services/tessera"),
+    "nexus": Path("/data/dev/services/nexus"),
+    "app-ratio": Path("/data/dev/projects/app-ratio"),
+    "atrium": Path("/data/dev/services/atrium"),
+    "app-oracolo": Path("/data/dev/projects/app-oracolo"),
+    "mercurius": Path("/data/dev/services/mercurius"),
+    "app-himalaia": Path("/data/dev/projects/app-himalaia"),
+}
+OUT = ROOT / "scratch/post-merge/gc"
+CTO = ROOT / "scratch/ruoli/a-cto.jsonl"
+
+
+def run_repo(name: str, repo: Path, execute: bool) -> dict:
+    report = OUT / f"{name}-latest.json"
+    report.unlink(missing_ok=True)
+    argv = [
+        sys.executable,
+        str(ROOT / "bin/worktree_gc.py"),
+        str(repo),
+        "--report-json",
+        str(report),
+        "--report-md",
+        str(OUT / f"{name}-latest.md"),
+    ] + (["--exec"] if execute else [])
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=1700)
+    except subprocess.TimeoutExpired:
+        return {"errore": "timeout"}
+    if not report.exists():
+        return {"errore": f"exit {result.returncode}, nessun report"}
+    data = json.loads(report.read_text())
+    executed = data.get("executed", [])
+    row = {
+        "totale": data["total"],
+        "classi": {k: v for k, v in data["counts"].items() if v},
+        "classe_a": sum(is_class_a(r) for r in data["worktrees"]),
+        "avvisi": len(data.get("warnings", [])),
+        "timed_out": data.get("timed_out", False),
+    }
+    if execute:
+        row["rimossi"] = sum(r["status"] == "fatto" for r in executed)
+        row["non_rimossi"] = [
+            {"worktree": Path(r["worktree"]).name, "motivo": r.get("motivo")}
+            for r in executed
+            if r["status"] != "fatto"
+        ]
+    return row
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0] if __doc__ else ""
+    )
+    parser.add_argument("--exec", action="store_true")
+    parser.add_argument(
+        "--no-cto", action="store_true", help="niente riga in a-cto.jsonl"
+    )
+    parser.add_argument("--repo", action="append", choices=sorted(REPOS))
+    args = parser.parse_args(argv)
+    OUT.mkdir(parents=True, exist_ok=True)
+    summary = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "da": "worktree-gc",
+        "tipo": "worktree-gc-riepilogo",
+        "modo": "exec-classe-A" if args.exec else "dry-run",
+        "repo": {
+            name: run_repo(name, REPOS[name], args.exec)
+            for name in (args.repo or REPOS)
+        },
+    }
+    totals: dict[str, int] = {}
+    for row in summary["repo"].values():
+        for cls, count in row.get("classi", {}).items():
+            totals[cls] = totals.get(cls, 0) + count
+    summary["totale_per_classe"] = totals
+    (OUT / "daily-latest.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
+    )
+    if not args.no_cto:
+        with CTO.open("a") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.write(json.dumps(summary, ensure_ascii=False) + "\n")
+    print(json.dumps(summary, ensure_ascii=False))
+    return 1 if any("errore" in r for r in summary["repo"].values()) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

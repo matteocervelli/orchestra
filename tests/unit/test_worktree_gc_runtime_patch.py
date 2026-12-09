@@ -32,9 +32,8 @@ RUNTIME_DIGESTS = {
 def test_patched_runtime_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    base = os.environ.get(
-        "ORCHESTRA_TEST_GC_RUNTIME_SOURCE", "/data/dev/artifacts/orchestra"
-    )
+    configured_base = os.environ.get("ORCHESTRA_TEST_GC_RUNTIME_SOURCE")
+    base = configured_base or str(ROOT / "tests/fixtures/worktree_gc_runtime")
     binaries = tmp_path / "bin"
     binaries.mkdir()
     others = (
@@ -43,7 +42,8 @@ def test_patched_runtime_guards(
         "worktree_gc_report.py",
     )
     for filename in (*RUNTIME_DIGESTS, *others):
-        source = Path(base) / "bin" / filename
+        source_name = filename if configured_base else f"{filename}.txt"
+        source = Path(base) / "bin" / source_name
         if filename in RUNTIME_DIGESTS:
             assert (
                 hashlib.sha256(source.read_bytes()).hexdigest()

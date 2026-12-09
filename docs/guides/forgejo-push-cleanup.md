@@ -85,11 +85,11 @@ PYTHONPATH=src ORCHESTRA_TEST_GC_RUNTIME_SOURCE=/path/to/runtime-source-snapshot
   tests/unit/test_worktree_gc_runtime_patch.py
 ```
 
-Il test della patch usa per default lo snapshot operativo corrente in
-`/data/dev/artifacts/orchestra`; la CI deve montarlo nello stesso percorso oppure
-impostare `ORCHESTRA_TEST_GC_RUNTIME_SOURCE` su una copia con i digest attesi.
-La prova applica la patch a una directory temporanea e intercetta le invocazioni
-di rimozione in memoria.
+Il test della patch usa per default lo snapshot donatore pinning in
+`tests/fixtures/worktree_gc_runtime`. Per una verifica operativa esplicita,
+`ORCHESTRA_TEST_GC_RUNTIME_SOURCE` può indicare una copia esterna con gli stessi
+digest attesi. La prova applica la patch a una directory temporanea e intercetta
+le invocazioni di rimozione in memoria.
 
 Dopo il GO, configurare un solo repository pilota e verificare prima con il
 trigger in simulazione. Controllare una consegna ammessa per ciascuna famiglia

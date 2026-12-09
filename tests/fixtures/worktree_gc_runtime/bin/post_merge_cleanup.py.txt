@@ -1,0 +1,480 @@
+"""Conservative post-merge cleanup. Planning never changes a repository."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+
+from cleanup_safety import cleanup_paused, is_protected, runtime_blocker
+from cleanup_config_paths import require_unreferenced
+
+ROOT = Path(__file__).resolve().parents[1]
+AUDIT_TOOLS = ROOT / "scratch/reviews/hima-branch-worktree-root-cause-opus-tools"
+SAFE = {"RIGENERABILE", "GIA_IN_MAIN"}
+SENSITIVE = re.compile(
+    r"(^|/)(\.env(?:\..*)?|\.npmrc|\.pypirc|credentials(?:\..*)?|id_rsa|id_ed25519|.*\.(?:pem|key))$",
+    re.I,
+)
+
+
+class Blocked(RuntimeError):
+    pass
+
+
+def run(
+    repo: Path, *args: str, data: bytes | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        input=data,
+        capture_output=True,
+        timeout=90,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
+    )
+
+
+def value(repo: Path, *args: str) -> str:
+    result = run(repo, *args)
+    if result.returncode:
+        raise Blocked(f"Git failed: {args[0]} (exit {result.returncode})")
+    return result.stdout.decode().strip()
+
+
+def explicit_urls(repo: Path) -> list[str]:
+    urls = []
+    for remote in value(repo, "remote").splitlines():
+        for url in value(
+            repo, "remote", "get-url", "--push", "--all", remote
+        ).splitlines():
+            # Never return embedded HTTPS credentials to a report.
+            if re.match(r"https?://[^/]*@", url):
+                raise Blocked("URL remoto con credenziali: usare URL SSH espliciti")
+            if url not in urls:
+                urls.append(url)
+    return urls
+
+
+def remote_sha(repo: Path, url: str, branch: str) -> str | None:
+    output = value(repo, "ls-remote", "--heads", url, f"refs/heads/{branch}")
+    return output.split()[0] if output else None
+
+
+def worktrees(repo: Path) -> list[dict]:
+    result = []
+    for block in value(repo, "worktree", "list", "--porcelain").split("\n\n"):
+        fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+        if "worktree" in fields:
+            result.append(fields)
+    return result
+
+
+def audit_patterns() -> dict[str, re.Pattern]:
+    """Reuse audit regex literals without executing its batch/file-writing top level."""
+    names = {"REGEN_DIR", "ART", "ART_OUTPUT"}
+    tree = ast.parse((AUDIT_TOOLS / "classify.py").read_text())
+    patterns = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in names:
+                patterns[name] = re.compile(ast.literal_eval(node.value.args[0]))
+    if set(patterns) != names:
+        raise Blocked("Pattern del classificatore audit mancanti")
+    return patterns
+
+
+def reverse_applied(repo: Path, base: str, patch: bytes) -> bool:
+    if not patch:
+        return False
+    with tempfile.TemporaryDirectory(prefix="cleanup-index-") as directory:
+        env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+        if run(repo, "read-tree", base, env=env).returncode:
+            return False
+        return (
+            run(
+                repo,
+                "apply",
+                "--cached",
+                "--reverse",
+                "--check",
+                "--binary",
+                data=patch,
+                env=env,
+            ).returncode
+            == 0
+        )
+
+
+def merged_into(repo: Path, head: str, bases: list[str]) -> list[str]:
+    merged = []
+    for base in bases:
+        if run(repo, "merge-base", "--is-ancestor", head, base).returncode == 0:
+            merged.append(base)
+            continue
+        common = run(repo, "merge-base", head, base)
+        if not common.returncode:
+            patch = run(repo, "diff", "--binary", common.stdout.decode().strip(), head)
+            if not patch.returncode and reverse_applied(repo, base, patch.stdout):
+                merged.append(base)
+    return merged
+
+
+def pr_state(repo: Path, branch: str, urls: list[str]) -> dict | None:
+    github = next((u for u in urls if "github.com" in u), None)
+    if not github:
+        return None
+    match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", github)
+    if not match:
+        raise Blocked("URL GitHub non riconosciuto")
+    result = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "view",
+            branch,
+            "--repo",
+            match[1],
+            "--json",
+            "state,mergeCommit,headRefOid,baseRefName",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode:
+        if "no pull requests found" in result.stderr.lower():
+            return None
+        raise Blocked("Stato PR GitHub non verificabile")
+    return json.loads(result.stdout)
+
+
+def changed_paths(wt: Path) -> list[str]:
+    paths = set()
+    for args in [
+        ("diff", "--name-only", "-z", "HEAD"),
+        ("diff", "--cached", "--name-only", "-z", "HEAD"),
+        ("ls-files", "--others", "--exclude-standard", "-z"),
+        ("ls-files", "--others", "--ignored", "--exclude-standard", "-z"),
+    ]:
+        result = run(wt, *args)
+        if result.returncode:
+            raise Blocked("Impossibile enumerare i file del worktree")
+        paths.update(os.fsdecode(p) for p in result.stdout.split(b"\0") if p)
+    return sorted(paths)
+
+
+def classify(repo: Path, wt: Path, head: str, bases: list[str]) -> list[dict]:
+    patterns = audit_patterns()
+    blobs = set()
+    paths_by_base = {}
+    for base in bases:
+        tree = run(repo, "ls-tree", "-rz", base)
+        paths_by_base[base] = {}
+        for entry in tree.stdout.split(b"\0"):
+            if entry:
+                meta, path = entry.split(b"\t", 1)
+                mode, kind, blob = meta.decode().split()
+                if kind == "blob":
+                    blobs.add(blob)
+                    paths_by_base[base][os.fsdecode(path)] = blob
+    files = []
+    tracked_paths = {
+        os.fsdecode(p) for p in run(wt, "ls-files", "-z").stdout.split(b"\0") if p
+    }
+    staged = set(
+        os.fsdecode(p)
+        for p in run(wt, "diff", "--cached", "--name-only", "-z", head).stdout.split(
+            b"\0"
+        )
+        if p
+    )
+    for path in changed_paths(wt):
+        tracked = path in tracked_paths
+        f = {"path": path, "cls": "LAVORO_UNICO", "tracked": tracked}
+        full = wt / path
+        # Do not follow links or read secret-bearing paths, even in ignored output.
+        parents = [full, *full.parents][: len(Path(path).parts)]
+        safe_path = not Path(path).is_absolute() and ".." not in Path(path).parts
+        if (
+            not safe_path
+            or SENSITIVE.search(path)
+            or any(p.is_symlink() for p in parents)
+        ):
+            files.append(f)
+            continue
+        if not full.exists():
+            if all(path not in mapping for mapping in paths_by_base.values()):
+                f["cls"] = "GIA_IN_MAIN"
+        elif full.is_file():
+            # Reuse audit output patterns without hashing every cache/dependency file.
+            if not tracked and (
+                patterns["REGEN_DIR"].search(path)
+                or (
+                    patterns["ART"].search(path) and patterns["ART_OUTPUT"].search(path)
+                )
+            ):
+                f["cls"] = "RIGENERABILE"
+            else:
+                blob = value(repo, "hash-object", "--no-filters", str(full))
+                f["blob"] = blob
+                if blob in blobs:
+                    f["cls"] = "GIA_IN_MAIN"
+                elif tracked:
+                    patch = run(wt, "diff", "--binary", head, "--", path).stdout
+                    if any(reverse_applied(repo, base, patch) for base in bases):
+                        f["cls"] = "GIA_IN_MAIN"
+        if path in staged:
+            patch = run(wt, "diff", "--cached", "--binary", head, "--", path).stdout
+            if not any(reverse_applied(repo, base, patch) for base in bases):
+                f["cls"] = "LAVORO_UNICO"
+        files.append(f)
+    return files
+
+
+def make_plan(
+    repo: Path,
+    branch: str,
+    bases: list[str] | None = None,
+    urls: list[str] | None = None,
+) -> dict:
+    repo = Path(repo).resolve()
+    plan = {
+        "repo": str(repo),
+        "branch": branch,
+        "status": "BLOCKED",
+        "files": [],
+        "remotes": [],
+    }
+    try:
+        if run(
+            repo, "check-ref-format", "--branch", branch
+        ).returncode or branch.startswith("-"):
+            raise Blocked("Nome branch non valido")
+        if is_protected(branch):
+            raise Blocked("Branch protetto")
+        if "services/limen-assistant" in str(repo):
+            raise Blocked("Repository escluso dalle istruzioni COMMON")
+        head = value(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+        all_wt = worktrees(repo)
+        matches = [w for w in all_wt if w.get("branch") == f"refs/heads/{branch}"]
+        if len(matches) > 1:
+            raise Blocked("Più worktree per lo stesso branch")
+        wt = Path(matches[0]["worktree"]) if matches else None
+        primary = Path(all_wt[0]["worktree"]).resolve()
+        if wt and (
+            wt.resolve() == primary
+            or not wt.resolve().is_relative_to(primary / ".worktrees")
+        ):
+            raise Blocked("Worktree primario o fuori da .worktrees/: preservato")
+        candidates = (
+            bases
+            if bases is not None
+            else ["origin/main", "origin/auto/integration"]
+            + value(
+                repo,
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/integration/",
+            ).splitlines()
+        )
+        bases = [
+            value(repo, "rev-parse", b)
+            for b in candidates
+            if run(repo, "rev-parse", "--verify", f"{b}^{{commit}}").returncode == 0
+        ]
+        if not bases:
+            raise Blocked(
+                "Nessuna base verificabile; fetch esplicito richiesto prima del piano"
+            )
+        merged = merged_into(repo, head, bases)
+        plan.update(
+            head=head,
+            worktree=str(wt) if wt else None,
+            bases=bases,
+            requested_bases=candidates,
+            urls=urls if urls is not None else explicit_urls(repo),
+            merged_into=merged,
+        )
+        if wt:
+            plan["files"] = classify(repo, wt, head, bases)
+        if any(f["cls"] not in SAFE for f in plan["files"]):
+            raise Blocked("LAVORO_UNICO: preservare tutti i file e fermarsi")
+        pr = pr_state(repo, branch, plan["urls"])
+        plan["pr"] = pr
+        if pr is not None and (
+            pr.get("state") != "MERGED" or pr.get("headRefOid") != head
+        ):
+            raise Blocked("PR non unita o SHA della PR diverso dal branch locale")
+        if not merged and not (
+            pr and pr.get("state") == "MERGED" and pr.get("mergeCommit")
+        ):
+            raise Blocked(
+                "Branch non unito: né antenato né patch reverse-apply nelle basi"
+            )
+        for url in plan["urls"]:
+            sha = remote_sha(repo, url, branch)
+            plan["remotes"].append(
+                {
+                    "url": url,
+                    "expected": sha,
+                    "status": "READY"
+                    if sha == head
+                    else ("ABSENT" if sha is None else "SKIP_SHA_CHANGED"),
+                }
+            )
+        plan["status"] = "READY"
+    except (Blocked, OSError, subprocess.TimeoutExpired) as exc:
+        plan["reason"] = str(exc)
+    return plan
+
+
+def commands(plan: dict) -> list[str]:
+    repo, branch = plan["repo"], plan["branch"]
+    result = []
+    wt = plan.get("worktree")
+    for f in plan["files"]:
+        if f["cls"] in SAFE and wt:
+            result.append(
+                shlex.join(
+                    [
+                        "python3",
+                        "-c",
+                        "import pathlib,sys; pathlib.Path(sys.argv[1]).unlink(missing_ok=True)",
+                        str(Path(wt) / f["path"]),
+                    ]
+                )
+            )
+            if f.get("tracked"):
+                result.append(
+                    shlex.join(
+                        [
+                            "git",
+                            "-C",
+                            wt,
+                            "restore",
+                            "--source=HEAD",
+                            "--staged",
+                            "--worktree",
+                            "--",
+                            f["path"],
+                        ]
+                    )
+                )
+    if wt:
+        result.append(shlex.join(["git", "-C", repo, "worktree", "remove", wt]))
+    result.append(shlex.join(["git", "-C", repo, "branch", "-D", "--", branch]))
+    for remote in plan["remotes"]:
+        if remote["status"] == "READY":
+            result.append(
+                "# Verificare subito prima: "
+                + shlex.join(
+                    [
+                        "git",
+                        "-C",
+                        repo,
+                        "ls-remote",
+                        "--heads",
+                        remote["url"],
+                        f"refs/heads/{branch}",
+                    ]
+                )
+                + " == "
+                + remote["expected"]
+            )
+            result.append(
+                shlex.join(
+                    ["git", "-C", repo, "push", remote["url"], "--delete", branch]
+                )
+            )
+    return result
+
+
+def execute(plan: dict) -> dict:
+    if cleanup_paused():
+        raise Blocked("pulizia sospesa")
+    if plan["status"] != "READY":
+        raise Blocked(plan.get("reason", "Piano bloccato"))
+    repo, branch = Path(plan["repo"]), plan["branch"]
+    fresh = make_plan(repo, branch, bases=plan["bases"], urls=plan["urls"])
+    if (
+        fresh["status"] != "READY"
+        or fresh.get("head") != plan["head"]
+        or fresh.get("files") != plan["files"]
+        or fresh.get("worktree") != plan.get("worktree")
+    ):
+        raise Blocked("Stato locale cambiato dal piano: rieseguire il dry-run")
+    wt = Path(plan["worktree"]) if plan.get("worktree") else None
+    if wt and (reason := runtime_blocker(wt)):
+        raise Blocked(reason)
+    if wt:
+        try:
+            require_unreferenced(wt)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise Blocked(str(exc)) from exc
+    for f in plan["files"]:
+        full = wt / f["path"]
+        full.unlink(missing_ok=True)
+        if f.get("tracked"):
+            value(
+                wt,
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+                f["path"],
+            )
+        # Only empty parents of classified files; never a recursive directory deletion.
+        parent = full.parent
+        while parent != wt:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+    if wt:
+        value(repo, "worktree", "remove", str(wt))
+    if value(repo, "rev-parse", f"refs/heads/{branch}") != plan["head"]:
+        raise Blocked("SHA branch locale cambiato: cancellazione saltata")
+    value(repo, "branch", "-D", "--", branch)
+    result = {"status": "EXECUTED", "remotes": []}
+    for remote in plan["remotes"]:
+        item = dict(remote)
+        if remote["status"] != "READY":
+            item["result"] = remote["status"]
+        else:
+            current = remote_sha(repo, remote["url"], branch)
+            if current != remote["expected"]:
+                item["result"] = "SKIP_SHA_CHANGED"
+            else:
+                value(repo, "push", remote["url"], "--delete", branch)
+                item["result"] = "DELETED"
+        result["remotes"].append(item)
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Pulizia dopo merge: dry-run predefinito; --exec solo manuale dopo approvazione del lotto"
+    )
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("branch")
+    parser.add_argument("--base", action="append")
+    parser.add_argument("--exec", dest="execute", action="store_true")
+    args = parser.parse_args()
+    plan = make_plan(args.repo, args.branch, bases=args.base)
+    plan["commands"] = commands(plan) if plan["status"] == "READY" else []
+    if args.execute:
+        try:
+            plan["execution"] = execute(plan)
+        except (Blocked, OSError, subprocess.TimeoutExpired) as exc:
+            plan.update(status="BLOCKED", reason=str(exc))
+    print(json.dumps(plan, ensure_ascii=False, indent=2))
+    return 0 if plan["status"] == "READY" else 2

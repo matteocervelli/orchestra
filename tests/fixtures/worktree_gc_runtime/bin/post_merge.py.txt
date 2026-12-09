@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Post-merge cleanup, Forgejo-first: align main, close the twin PR, delete branches.
+
+Usage: post-merge.sh <owner/repo> <pr_github> <merge_sha>
+
+Order: 1. Forgejo main fast-forward to GitHub main, both SHAs checked with ls-remote;
+2. close the Forgejo twin PR; 3. delete the head branch on both forges (unprotected,
+ancestor of main); 4. remove the local worktree and branch (clean, no process);
+5. append a receipt. A failed step is skipped and reported; if step 1 fails nothing
+else runs. Never --force, never force push, never rm -rf.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import cleanup_safety as safety
+
+ROOT = Path(__file__).resolve().parents[1]
+RECEIPTS = ROOT / "scratch/post-merge/receipts.jsonl"
+SEARCH_ROOTS = (
+    Path("/data/dev/projects"),
+    Path("/data/dev/services"),
+    Path("/data/dev/libs"),
+    Path("/data/dev"),
+)
+DONE = {"fatto", "assente"}
+NON_ERROR = DONE | {"saltato"}
+
+
+@dataclass
+class Target:
+    repo: Path
+    github_url: str
+    github_repo: str
+    forgejo_url: str
+    forgejo_repo: str
+
+
+def align_main(target: Target, merge_sha: str) -> dict:
+    repo = target.repo
+    try:
+        gh_main = safety.ls_remote(repo, target.github_url, "main")
+        fj_main = safety.ls_remote(repo, target.forgejo_url, "main")
+        if not gh_main or not fj_main:
+            return {"status": "errore", "motivo": "main assente su una forge"}
+        safety.fetch_objects(repo, target.github_url, "main", gh_main)
+        safety.fetch_objects(repo, target.forgejo_url, "main", fj_main)
+        if not safety.is_ancestor(repo, merge_sha, gh_main):
+            return {"status": "errore", "motivo": "merge non presente in GitHub main"}
+        pushed = False
+        if fj_main != gh_main:
+            if not safety.is_ancestor(repo, fj_main, gh_main):
+                return {
+                    "status": "errore",
+                    "motivo": "Forgejo main divergente: niente fast-forward, niente force",
+                    "github_main": gh_main,
+                    "forgejo_main": fj_main,
+                }
+            result = safety.git(
+                repo,
+                "push",
+                "--quiet",
+                target.forgejo_url,
+                f"{gh_main}:refs/heads/main",
+                timeout=300,
+            )
+            if result.returncode:
+                return {"status": "errore", "motivo": "push fast-forward rifiutato"}
+            pushed = True
+        gh_now = safety.ls_remote(repo, target.github_url, "main")
+        fj_now = safety.ls_remote(repo, target.forgejo_url, "main")
+        if not gh_now or gh_now != fj_now:
+            return {
+                "status": "errore",
+                "motivo": "ls-remote: SHA di main diversi sulle due forge",
+                "github_main": gh_now,
+                "forgejo_main": fj_now,
+            }
+        return {"status": "fatto", "main": gh_now, "push": pushed}
+    except (safety.Unsafe, OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "errore", "motivo": str(exc)}
+
+
+def close_twin(
+    target: Target,
+    forges: safety.Forges,
+    branch: str,
+    pr: str,
+    merge_sha: str,
+    main: str,
+) -> dict:
+    try:
+        twins = [
+            p
+            for p in forges.forgejo_open_prs(target.forgejo_repo)
+            if (p.get("head") or {}).get("ref") == branch
+        ]
+        if not twins:
+            return {"status": "assente"}
+        comment = (
+            f"Chiusa in automatico: gemella di GitHub {target.github_repo}#{pr}, "
+            f"unita in {merge_sha[:12]}. Forgejo main allineato a {main[:12]}."
+        )
+        closed = []
+        for twin in twins:
+            forges.forgejo_close_pr(target.forgejo_repo, twin["number"], comment)
+            closed.append(twin["number"])
+        return {"status": "fatto", "chiuse": closed}
+    except (safety.Unsafe, OSError, ValueError, KeyError, TypeError) as exc:
+        return {"status": "errore", "motivo": f"{type(exc).__name__}: {exc}"[:200]}
+
+
+def delete_branches(
+    target: Target, forges: safety.Forges, branch: str, main: str, cross: bool
+) -> dict:
+    if cross:
+        return {"status": "saltato", "motivo": "PR da fork: ramo non nostro"}
+    per_forge = {
+        forge: safety.delete_remote_branch(
+            target.repo,
+            url,
+            branch,
+            main,
+            forges=forges,
+            forge=forge,
+            repository=repository,
+        )
+        for forge, url, repository in (
+            ("github", target.github_url, target.github_repo),
+            ("forgejo", target.forgejo_url, target.forgejo_repo),
+        )
+    }
+    states = {r["status"] for r in per_forge.values()}
+    status = (
+        "fatto" if states <= DONE else ("errore" if "errore" in states else "saltato")
+    )
+    return {"status": status, **per_forge}
+
+
+def post_merge(
+    target: Target,
+    pr: str,
+    merge_sha: str,
+    *,
+    forges: safety.Forges,
+    cwds: dict[int, str] | None,
+    windows: list[str] | None,
+    receipts: Path = RECEIPTS,
+) -> dict:
+    steps = {
+        k: {"status": "fermo"}
+        for k in ("allineamento", "pr_gemella", "rami_remoti", "locale")
+    }
+    receipt = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "repo": target.github_repo,
+        "path": str(target.repo),
+        "github_pr": pr,
+        "merge_sha": merge_sha,
+        "branch": None,
+        "steps": steps,
+    }
+    try:
+        info = forges.github_pr(target.github_repo, pr)
+        problem = pr_problem(info, merge_sha)
+    except (safety.Unsafe, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        info, problem = {}, f"PR GitHub non leggibile: {exc}"
+    if problem:
+        steps["allineamento"] = {"status": "errore", "motivo": problem}
+        return finish(receipt, receipts)
+    branch = info["headRefName"]
+    receipt["branch"] = branch
+    steps["allineamento"] = align_main(target, merge_sha)
+    if steps["allineamento"]["status"] != "fatto":
+        return finish(receipt, receipts)
+    main = steps["allineamento"]["main"]
+    steps["pr_gemella"] = close_twin(target, forges, branch, pr, merge_sha, main)
+    steps["rami_remoti"] = delete_branches(
+        target, forges, branch, main, bool(info.get("isCrossRepository"))
+    )
+    steps["locale"] = safety.remove_local(
+        target.repo, branch, [main], cwds=cwds, windows=windows
+    )
+    return finish(receipt, receipts)
+
+
+def pr_problem(info: dict, merge_sha: str) -> str | None:
+    if info.get("state") != "MERGED":
+        return "PR non unita su GitHub"
+    if (info.get("mergeCommit") or {}).get("oid") != merge_sha:
+        return "merge_sha diverso dal merge commit della PR"
+    if info.get("baseRefName") != "main":
+        return "PR non unita su main"
+    if not info.get("headRefName"):
+        return "ramo di head mancante"
+    return None
+
+
+def finish(receipt: dict, receipts: Path) -> dict:
+    receipt["ok"] = all(s["status"] in NON_ERROR for s in receipt["steps"].values())
+    receipts.parent.mkdir(parents=True, exist_ok=True)
+    with receipts.open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.write(json.dumps(receipt, ensure_ascii=False) + "\n")
+    return receipt
+
+
+def find_target(github_repo: str, repo_path: Path | None) -> Target:
+    name = github_repo.split("/", 1)[1]
+    candidates = [repo_path] if repo_path else [r / name for r in SEARCH_ROOTS]
+    for path in candidates:
+        if not (path / ".git").exists():
+            continue
+        urls = safety.forge_urls(path)
+        if urls and urls[1].lower() == github_repo.lower():
+            return Target(path, urls[0], urls[1], urls[2], urls[3])
+    raise safety.Unsafe(
+        "Checkout locale con un solo remoto GitHub e un solo Forgejo non trovato"
+    )
+
+
+def activity() -> tuple[dict[int, str] | None, list[str] | None]:
+    """Process cwds and tmux windows; None when coverage is incomplete."""
+    import worktree_gc
+
+    cwds, warnings, _stats = worktree_gc.process_cwds()
+    try:
+        windows = worktree_gc.tmux_windows()
+    except (OSError, subprocess.TimeoutExpired, worktree_gc.cleanup.Blocked):
+        windows = None
+    return (None if warnings else cwds), windows
+
+
+def enqueue_cleanup(target: Target, ref: str, sha: str) -> None:
+    """Queue one repo after the named push is visible on the canonical forge."""
+    if safety.cleanup_paused():
+        raise safety.Unsafe("pulizia sospesa")
+    if not re.fullmatch(r"refs/heads/(?:main|release(?:/[^ ]+)?)", ref):
+        raise safety.Unsafe("trigger ammesso solo per main o release")
+    if safety.git(target.repo, "check-ref-format", ref).returncode:
+        raise safety.Unsafe("ref Git non valido")
+    branch = ref.removeprefix("refs/heads/")
+    if safety.ls_remote(target.repo, target.forgejo_url, branch) != sha:
+        raise safety.Unsafe("push non osservato sul ref Forgejo")
+    output = ROOT / "scratch/post-merge/gc"
+    name = target.github_repo.split("/")[-1]
+    lock = f"/run/user/{os.getuid()}/orchestra-worktree-gc.lock"
+    result = subprocess.run(
+        [
+            "systemd-run", "--user", "--collect", "--no-block",
+            f"--unit=worktree-gc-push-{name}-{sha[:12]}",
+            "--property=Type=oneshot", "--property=Nice=19", "--property=TimeoutStartSec=3h",
+            "/usr/bin/flock", lock, "/usr/bin/python3", "-B",
+            str(ROOT / "bin/worktree_gc.py"), str(target.repo), "--exec",
+            "--report-json", str(output / f"{name}-push-latest.json"),
+            "--report-md", str(output / f"{name}-push-latest.md"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode:
+        raise safety.Unsafe("avvio del trigger GC rifiutato da systemd")
+
+
+def after_push(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Trigger GC dopo un push verificato")
+    parser.add_argument("github_repo")
+    parser.add_argument("ref")
+    parser.add_argument("sha")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo) or not re.fullmatch(r"[0-9a-f]{40}", args.sha):
+        parser.error("owner/repo e SHA completo richiesti")
+    try:
+        enqueue_cleanup(find_target(args.github_repo, None), args.ref, args.sha)
+    except (safety.Unsafe, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"post-merge: {exc}", file=sys.stderr)
+        return 2
+    print("post-merge: verifica GC accodata")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--after-push"]:
+        return after_push(argv[1:])
+    parser = argparse.ArgumentParser(
+        description="Pulizia dopo il merge, Forgejo-first"
+    )
+    parser.add_argument("github_repo", help="owner/repo su GitHub")
+    parser.add_argument("pr", help="numero PR GitHub")
+    parser.add_argument("merge_sha")
+    parser.add_argument("--repo-path", type=Path)
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
+        parser.error("owner/repo non valido")
+    if not args.pr.isdecimal() or not re.fullmatch(r"[0-9a-f]{40}", args.merge_sha):
+        parser.error("PR numerica e merge_sha completo (40 hex) richiesti")
+    try:
+        target = find_target(args.github_repo, args.repo_path)
+    except safety.Unsafe as exc:
+        print(f"post-merge: {exc}", file=sys.stderr)
+        return 2
+    cwds, windows = activity()
+    receipt = post_merge(
+        target,
+        args.pr,
+        args.merge_sha,
+        forges=safety.Forges(),
+        cwds=cwds,
+        windows=windows,
+    )
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    if not receipt["ok"]:
+        return 2
+    try:
+        enqueue_cleanup(target, "refs/heads/main", receipt["steps"]["allineamento"]["main"])
+    except (safety.Unsafe, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"post-merge: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

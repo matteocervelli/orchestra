@@ -1,0 +1,837 @@
+#!/usr/bin/env python3
+"""Batch worktree inventory; --exec removes only class A (see is_class_a)."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+import re
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import time
+import urllib.request
+
+import cleanup_safety as safety
+from cleanup_safety import same_lane, within
+import post_merge_cleanup as cleanup
+from worktree_gc_report import enrich_report, markdown as render_markdown
+
+ROOT = Path(__file__).resolve().parents[1]
+CLASSES = (
+    "ESCLUSO_PROCESSO",
+    "ESCLUSO_TMUX",
+    "FUORI_REGOLA",
+    "RECENTE",
+    "NON_IN_MAIN",
+    "SPORCO_CON_LAVORO",
+    "ILLEGGIBILE",
+    "REMOVIBILE_SOLO_RIGENERABILE",
+    "REMOVIBILE_PULITO",
+)
+BASES = ("origin/main", "fj/main")
+REGEN = {
+    ".artifacts",
+    "scratch",
+    "node_modules",
+    ".venv",
+    ".astro",
+    "venv",
+    "dist",
+    "build",
+    ".next",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "coverage",
+    "playwright-report",
+    "test-results",
+    "proofs",
+    "tmp",
+    "screenshots",
+}
+LIMIT_SECONDS = 1500
+
+
+class Deadline(RuntimeError):
+    pass
+
+
+def command(repo: Path, *args: str) -> str:
+    return shlex.join(["git", "-C", str(repo), *args])
+
+
+def privileged_cwds(paths: list[Path]) -> tuple[dict[int, str], int, str]:
+    """One non-interactive sudo call; ls only reads the requested cwd links."""
+    if not paths:
+        return {}, 0, "non necessario"
+    try:
+        result = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "ls",
+                "-ld",
+                "--quoting-style=literal",
+                "--",
+                *map(str, paths),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}, len(paths), "sudo -n non disponibile o timeout"
+    requested = {int(p.parent.name) for p in paths}
+    found = {}
+    for line in result.stdout.splitlines():
+        match = re.search(r" /proc/(\d+)/cwd -> (.+)$", line)
+        if match and int(match[1]) in requested:
+            found[int(match[1])] = match[2].removesuffix(" (deleted)")
+    # Kernel threads have a cwd symlink but readlink returns ENOENT, even as root.
+    gone = {
+        int(pid)
+        for pid in re.findall(
+            r"/proc/(\d+)/cwd[^\n]*No such file or directory", result.stderr
+        )
+    }
+    unresolved = len(requested - found.keys() - gone)
+    status = (
+        "copertura completata"
+        if not unresolved
+        else "sudo -n non disponibile o copertura parziale"
+    )
+    return found, unresolved, status
+
+
+def process_cwds() -> tuple[dict[int, str], list[str], dict]:
+    """Never read cmdline, environ or process/session logs."""
+    found, denied = {}, []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            found[int(entry.name)] = os.readlink(entry / "cwd").removesuffix(
+                " (deleted)"
+            )
+        except FileNotFoundError:
+            pass
+        except OSError:
+            denied.append(entry / "cwd")
+    privileged, unresolved, status = privileged_cwds(denied)
+    found.update(privileged)
+    warnings = []
+    if unresolved:
+        warnings.append(
+            f"/proc: {unresolved} cwd ancora illeggibili; {status}; candidati bloccati"
+        )
+    return (
+        found,
+        warnings,
+        {
+            "cwd_denied_initially": len(denied),
+            "cwd_read_with_sudo": len(privileged),
+            "cwd_unreadable": unresolved,
+            "sudo_status": status,
+        },
+    )
+
+
+def tmux_windows() -> list[str]:
+    result = subprocess.run(
+        ["tmux", "list-windows", "-a", "-F", "#{window_name}"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if result.returncode:
+        if "no server running" in result.stderr or "no sessions" in result.stderr:
+            return []
+        raise cleanup.Blocked("Impossibile verificare tutte le finestre tmux")
+    return sorted(set(result.stdout.splitlines()))
+
+
+def github_prs(repository: str) -> tuple[list[dict], list[str]]:
+    """Bounded list calls with an overlapping createdAt cursor (no skipped ties)."""
+    rows, seen, cursor = [], set(), None
+    for _page in range(20):
+        search = "sort:created-desc" + (f" created:<={cursor}" if cursor else "")
+        argv = [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repository,
+            "--state",
+            "merged",
+            "--limit",
+            "1000",
+            "--json",
+            "headRefName,headRefOid,number,mergedAt,createdAt,baseRefName,isCrossRepository",
+            "--search",
+            search,
+        ]
+        data = None
+        for _attempt in range(2):
+            try:
+                result = subprocess.run(
+                    argv, capture_output=True, text=True, timeout=30
+                )
+                if result.returncode == 0:
+                    data = json.loads(result.stdout)
+                    break
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+        if not isinstance(data, list):
+            return rows, ["github: lista PR incompleta (errore o timeout dopo retry)"]
+        before = len(seen)
+        for p in data:
+            if p["number"] in seen:
+                continue
+            seen.add(p["number"])
+            if p.get("mergedAt") and not p.get("isCrossRepository"):
+                rows.append(
+                    {
+                        "forge": "github",
+                        "branch": p["headRefName"],
+                        "head": p["headRefOid"],
+                        "state": "MERGED",
+                        "base": p["baseRefName"],
+                        "number": p["number"],
+                        "merged_at": p["mergedAt"],
+                        "list_command": shlex.join(argv),
+                    }
+                )
+        if len(data) < 1000:
+            return rows, []
+        next_cursor = min(p["createdAt"] for p in data)
+        if len(seen) == before or next_cursor == cursor:
+            return rows, [
+                "github: lista PR incompleta (cursore fermo; nessun salto delle date uguali)"
+            ]
+        cursor = next_cursor
+    return rows, ["github: lista PR incompleta (limite 20 pagine)"]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise OSError("Redirect Forgejo rifiutato")
+
+
+def forgejo_page(repository: str, page: int) -> list[dict]:
+    # Task explicitly authorizes this credential; never print request/errors/token.
+    token = (Path.home() / ".claude/shared/forgejo_token").read_text().strip()
+    request = urllib.request.Request(
+        f"https://git.adlimen.dev/api/v1/repos/{repository}/pulls?state=closed&limit=100&page={page}",
+        headers={
+            "Authorization": "token " + token,
+            "User-Agent": "AdLimen-WorktreeGC-DryRun/2.0",
+        },
+    )
+    opener = urllib.request.build_opener(NoRedirect())
+    for attempt in range(2):
+        try:
+            with opener.open(request, timeout=15) as response:
+                data = json.load(response)
+            if not isinstance(data, list):
+                raise ValueError("Formato PR inatteso")
+            return data
+        except (OSError, ValueError):
+            if attempt:
+                raise
+    raise OSError("Lista Forgejo non disponibile")
+
+
+def forgejo_prs(repository: str) -> tuple[list[dict], list[str]]:
+    rows, seen = [], set()
+    for page in range(1, 101):
+        try:
+            data = forgejo_page(repository, page)
+            if not data:
+                return rows, []
+            numbers = {p["number"] for p in data}
+            if numbers <= seen:
+                return rows, ["forgejo: lista PR incompleta (pagina ripetuta)"]
+            for p in data:
+                if p["number"] in seen or not p.get("merged"):
+                    continue
+                if (p["head"].get("repo") or {}).get(
+                    "full_name", repository
+                ) != repository:
+                    continue
+                rows.append(
+                    {
+                        "forge": "forgejo",
+                        "branch": p["head"]["ref"],
+                        "head": p["head"]["sha"],
+                        "state": "MERGED",
+                        "base": p["base"]["ref"],
+                        "number": p["number"],
+                        "merged_at": p.get("merged_at"),
+                        "list_endpoint": f"/repos/{repository}/pulls?state=closed&limit=100&page={page}",
+                    }
+                )
+            seen.update(numbers)
+        except (OSError, ValueError, KeyError, TypeError):
+            return rows, [
+                f"forgejo: lista PR incompleta (errore o timeout alla pagina {page})"
+            ]
+    return rows, ["forgejo: lista PR incompleta (limite 100 pagine)"]
+
+
+def load_prs(repo: Path) -> tuple[list[dict], list[str]]:
+    rows, warnings = [], []
+    urls = cleanup.explicit_urls(repo)
+    for forge, domain, loader in (
+        ("github", "github.com", github_prs),
+        ("forgejo", "git.adlimen.dev", forgejo_prs),
+    ):
+        url = next((u for u in urls if domain in u), "")
+        match = re.search(re.escape(domain) + r"[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+        if not match:
+            warnings.append(
+                f"{forge}: remoto assente/non riconosciuto; lista PR incompleta"
+            )
+            continue
+        try:
+            data, issues = loader(match[1])
+            rows.extend(data)
+            warnings.extend(issues)
+        except (OSError, ValueError, KeyError, TypeError):
+            warnings.append(
+                f"{forge}: lista PR incompleta; nessuna prova da questo forge"
+            )
+    return rows, warnings
+
+
+class Inspector:
+    def __init__(self, repo: Path, *, cwds: dict[int, str], windows: list[str]) -> None:
+        self.repo = repo.resolve()
+        self.cwds = {pid: Path(path).resolve() for pid, path in cwds.items()}
+        self.windows = windows
+        self.now = time.time()
+        self.prs: list[dict] = []
+        self.bases: dict[str, str] = {}
+        self.proofs: dict[tuple[str, str], dict | None] = {}
+        self.head_proofs: dict[str, dict | None] = {}
+        self.coverage_errors: list[str] = []
+        for base in BASES:
+            result = cleanup.run(repo, "rev-parse", "--verify", base + "^{commit}")
+            if result.returncode == 0:
+                self.bases[base] = result.stdout.decode().strip()
+
+    def last_activity(self, wt: Path, head: str) -> float:
+        gitdir = Path(cleanup.value(wt, "rev-parse", "--absolute-git-dir"))
+        times = [
+            wt.stat().st_mtime,
+            (gitdir / "HEAD").stat().st_mtime,
+            (gitdir / "index").stat().st_mtime,
+            float(cleanup.value(self.repo, "show", "-s", "--format=%ct", head)),
+        ]
+        return max(times)
+
+    def cherry_proof(self, head: str, limit: str | None = None) -> list[str] | None:
+        checks = []
+        for base in dict.fromkeys(self.bases.values()):
+            # cherry ignores merge commits; never let their unique changes vanish.
+            excluded = ["^" + base] + (["^" + limit] if limit else [])
+            merges = cleanup.value(self.repo, "rev-list", "--merges", head, *excluded)
+            if merges:
+                return None
+            args = ["cherry", base, head] + ([limit] if limit else [])
+            result = cleanup.run(self.repo, *args)
+            lines = result.stdout.decode().splitlines()
+            if (
+                result.returncode
+                or not lines
+                or any(not line.startswith("- ") for line in lines)
+            ):
+                return None
+            checks.extend(
+                [
+                    command(self.repo, "rev-list", "--merges", head, *excluded),
+                    command(self.repo, *args),
+                ]
+            )
+        return checks
+
+    def squash_proof(self, head: str, branch: str) -> dict | None:
+        if not branch:
+            return None  # detached entries require a proof on their own SHA
+        for pr in self.prs:
+            if (
+                pr["branch"] != branch
+                or pr["state"] != "MERGED"
+                or pr.get("base") != "main"
+                or not re.fullmatch(r"[0-9a-f]{40,64}", pr["head"])
+            ):
+                continue
+            checks = []
+            if pr["head"] != head:
+                if cleanup.run(
+                    self.repo, "merge-base", "--is-ancestor", pr["head"], head
+                ).returncode:
+                    continue
+                tail = self.cherry_proof(head, pr["head"])
+                if not tail:
+                    continue
+                checks = [
+                    command(self.repo, "merge-base", "--is-ancestor", pr["head"], head),
+                    *tail,
+                ]
+            source = pr.get("list_command") or (
+                "Forgejo GET "
+                + pr.get("list_endpoint", "/pulls?state=closed")
+                + f"; select number={pr['number']}, merged=true, base=main, head={pr['head']}"
+            )
+            return {
+                "kind": "SQUASH_UNITO",
+                "checks": [source, *checks],
+                "prs": [pr],
+                "covered_head": head,
+                "pr_head": pr["head"],
+            }
+        return None
+
+    def head_proof(self, head: str) -> dict | None:
+        if head in self.head_proofs:
+            return self.head_proofs[head]
+        bases = list(self.bases.values())
+        checks = [
+            command(self.repo, "merge-base", "--is-ancestor", head, b) for b in bases
+        ]
+        proof = None
+        if all(
+            cleanup.run(self.repo, "merge-base", "--is-ancestor", head, b).returncode
+            == 0
+            for b in bases
+        ):
+            proof = {"kind": "ANTENATO_ENTRAMBI_MAIN", "checks": checks}
+        else:
+            reachable = cleanup.value(
+                self.repo,
+                "for-each-ref",
+                "--format=%(refname)",
+                "--contains",
+                head,
+                "refs/remotes/",
+            )
+            if reachable:
+                cherry = self.cherry_proof(head)
+                if cherry:
+                    proof = {
+                        "kind": "CHERRY_TUTTO_IN_MAIN",
+                        "checks": cherry,
+                        "published_refs": reachable.splitlines(),
+                    }
+                elif len(cleanup.merged_into(self.repo, head, bases)) == len(bases):
+                    # Reuse the existing cumulative binary patch / reverse-check proof.
+                    code = (
+                        "import sys; sys.path.insert(0, "
+                        + repr(str(ROOT / "bin"))
+                        + "); import post_merge_cleanup as c; from pathlib import Path; "
+                        "assert len(c.merged_into(Path("
+                        + repr(str(self.repo))
+                        + "), "
+                        + repr(head)
+                        + ", "
+                        + repr(bases)
+                        + ")) == 2"
+                    )
+                    proof = {
+                        "kind": "PATCH_EQUIVALENTE",
+                        "checks": [
+                            command(
+                                self.repo,
+                                "for-each-ref",
+                                "--contains",
+                                head,
+                                "refs/remotes/",
+                            ),
+                            "python3 -c " + shlex.quote(code),
+                        ],
+                    }
+        if proof is None:
+            # CTO 05/12: patch-equivalent counts as merged, published or not.
+            kind = safety.merged_into_all(self.repo, head, bases)
+            if kind:
+                proof = {
+                    "kind": kind,
+                    "checks": [
+                        f"cleanup_safety.merged_into_main({self.repo}, {head}, {b})"
+                        for b in bases
+                    ],
+                }
+        self.head_proofs[head] = proof
+        return proof
+
+    def proof(self, head: str, branch: str) -> dict | None:
+        key = (head, branch)
+        if key not in self.proofs:
+            if len(self.bases) != len(BASES):
+                return None
+            self.proofs[key] = self.squash_proof(head, branch) or self.head_proof(head)
+        return self.proofs[key]
+
+    def dirty(self, wt: Path) -> tuple[str, list[str], list[dict]]:
+        result = cleanup.run(
+            wt,
+            "status",
+            "--porcelain=v1",
+            "-unormal",
+            "-z",
+            "--ignored=matching",
+            "--ignore-submodules=none",
+            "--no-renames",
+        )
+        if result.returncode or result.stderr:
+            raise cleanup.Blocked("Stato dei file illeggibile")
+        files = []
+        patterns = cleanup.audit_patterns()
+        for raw in result.stdout.split(b"\0"):
+            if not raw:
+                continue
+            status, path = os.fsdecode(raw[:2]), os.fsdecode(raw[3:])
+            parts = Path(path).parts
+            # Classify the listed path, including links, without following targets.
+            generated = bool(
+                set(parts) & REGEN
+                or (".claude", "memory", "local") in zip(parts, parts[1:], parts[2:])
+                or patterns["REGEN_DIR"].search(path)
+            )
+            if re.search(
+                r"(^|/)(?:screenshot[-_].*|.*[-_]screenshot)\.(png|jpe?g|webp)$",
+                path,
+                re.I,
+            ):
+                generated = True
+            kind = "LAVORO_REALE"
+            if (
+                status in {"??", "!!"}
+                and generated
+                and not cleanup.SENSITIVE.search(path)
+            ):
+                kind = "RIGENERABILE"
+            files.append({"path": path, "status": status, "type": kind})
+        unsafe = [f["path"] for f in files if f["type"] == "LAVORO_REALE"]
+        if unsafe:
+            return "SPORCO_CON_LAVORO", unsafe, files
+        return (
+            ("REMOVIBILE_SOLO_RIGENERABILE" if files else "REMOVIBILE_PULITO"),
+            [f["path"] for f in files],
+            files,
+        )
+
+    def classify(self, entry: dict) -> dict:
+        wt = Path(entry["worktree"]).resolve()
+        row = {
+            "worktree": str(wt),
+            "head": entry.get("HEAD"),
+            "branch": entry.get("branch", "").removeprefix("refs/heads/"),
+            "processes": sorted(
+                pid for pid, cwd in self.cwds.items() if within(cwd, wt)
+            ),
+            "tmux_windows": [w for w in self.windows if same_lane(w, wt.name)],
+        }
+
+        def finish(cls: str, reason: str) -> dict:
+            return {**row, "class": cls, "reason": reason}
+
+        if row["processes"]:
+            return finish("ESCLUSO_PROCESSO", "cwd di processo nel worktree")
+        if row["tmux_windows"]:
+            return finish("ESCLUSO_TMUX", "Finestra tmux associata allo slug")
+        if wt.parent != self.repo / ".worktrees" or wt == self.repo:
+            return finish(
+                "FUORI_REGOLA", "Percorso esterno, annidato o checkout principale"
+            )
+        try:
+            row["last_activity"] = self.last_activity(wt, row["head"])
+            if self.now - row["last_activity"] < 48 * 3600:
+                return finish(
+                    "RECENTE",
+                    "Massimo mtime cartella/HEAD/index e data commit < 48 ore",
+                )
+            row["proof"] = self.proof(row["head"], row["branch"])
+            if not row["proof"]:
+                return finish(
+                    "NON_IN_MAIN",
+                    "Manca prova su entrambi i main o HEAD non pubblicato",
+                )
+            cls, paths, files = self.dirty(wt)
+            row["paths"] = paths
+            row["files"] = files
+            if cls.startswith("REMOVIBILE_"):
+                # Same check remove_local repeats before deleting anything.
+                row["merged_check"] = safety.merged_into_all(
+                    self.repo, row["head"], list(self.bases.values())
+                )
+            if self.coverage_errors and cls.startswith("REMOVIBILE_"):
+                row["would_be_class"] = cls
+                return finish("ILLEGGIBILE", "; ".join(self.coverage_errors))
+            return finish(
+                cls, "Classificazione file tracciati e non tracciati, inclusi ignorati"
+            )
+        except (OSError, ValueError, cleanup.Blocked, subprocess.TimeoutExpired):
+            return finish("ILLEGGIBILE", "Metadati Git o filesystem non verificabili")
+
+
+def live_bases(repo: Path) -> dict[str, str] | None:
+    """Current main SHA on GitHub and Forgejo (ls-remote), objects fetched without refs.
+
+    None when the repo has no GitHub+Forgejo pair (legacy refs are used instead).
+    """
+    urls = safety.forge_urls(repo)
+    if urls is None:
+        return None
+    bases = {}
+    for name, url in (("github/main", urls[0]), ("forgejo/main", urls[2])):
+        sha = safety.ls_remote(repo, url, "main")
+        if not sha:
+            raise safety.Unsafe(f"{name} assente")
+        safety.fetch_objects(repo, url, "main", sha)
+        bases[name] = sha
+    return bases
+
+
+def is_class_a(row: dict) -> bool:
+    """Changes in both mains, branch not on the static list, and either no files or
+    only ignored regenerable ones: git worktree remove (no --force) accepts those."""
+    cls = row.get("class")
+    files_ok = cls == "REMOVIBILE_PULITO" or (
+        cls == "REMOVIBILE_SOLO_RIGENERABILE"
+        and all(f.get("status") == "!!" for f in row.get("files", []))
+    )
+    branch = row.get("branch") or ""
+    return bool(
+        files_ok
+        and row.get("merged_check")
+        and not (branch and safety.is_protected(branch))
+    )
+
+
+def forge_protected_any(repo: Path, branch: str) -> bool:
+    """Protected on either forge (API); unreadable or no forge pair = protected."""
+    urls = safety.forge_urls(repo)
+    if urls is None:
+        return True
+    forges = safety.Forges()
+    return safety.forge_protected(
+        forges, "github", urls[1], branch
+    ) or safety.forge_protected(forges, "forgejo", urls[3], branch)
+
+
+def execute_class_a(repo: Path, report: dict) -> list[dict]:
+    """Fresh process/tmux scan, then worktree remove (no --force) + branch delete."""
+    candidates = [r for r in report["worktrees"] if is_class_a(r)]
+    if not candidates:
+        return []
+    cwds, warnings, _stats = process_cwds()
+    try:
+        windows: list[str] | None = tmux_windows()
+    except (OSError, cleanup.Blocked, subprocess.TimeoutExpired):
+        windows = None
+    bases = list(report["bases"].values())
+    results = []
+    for row in candidates:
+        branch = row.get("branch") or ""
+        item = {"worktree": row["worktree"], "branch": branch}
+        if branch and (safety.is_protected(branch) or forge_protected_any(repo, branch)):
+            results.append({**item, "status": "saltato", "motivo": "ramo protetto"})
+            continue
+        outcome = safety.remove_local(
+            repo,
+            branch,
+            bases,
+            cwds=None if warnings else cwds,
+            windows=windows,
+            worktree=Path(row["worktree"]),
+        )
+        results.append({**item, **outcome})
+    return results
+
+
+def scan(repo: Path) -> dict:
+    start = time.monotonic()
+    entries = cleanup.worktrees(repo)
+    cwds, warnings, proc_stats = process_cwds()
+    try:
+        windows = tmux_windows()
+        activity_errors = list(warnings)
+    except (OSError, cleanup.Blocked, subprocess.TimeoutExpired):
+        windows = []
+        activity_errors = [*warnings, "tmux non verificabile"]
+        warnings = list(activity_errors)
+    inspector = Inspector(repo, cwds=cwds, windows=windows)
+    inspector.coverage_errors = activity_errors
+    try:
+        live = live_bases(repo)
+        if live is not None:
+            inspector.bases = live
+    except (safety.Unsafe, OSError, subprocess.TimeoutExpired) as exc:
+        inspector.bases = {}
+        warnings = [*warnings, f"main delle forge non verificabile: {exc}"]
+    rows, timed_out = [], False
+    try:
+        inspector.prs, pr_warnings = load_prs(repo)
+    except Deadline:
+        pr_warnings = ["Limite 25 minuti durante la lettura PR; liste incomplete"]
+        timed_out = True
+    for i, entry in enumerate(entries):
+        if timed_out or time.monotonic() - start >= LIMIT_SECONDS - 10:
+            timed_out = True
+            rows.extend(
+                {
+                    "worktree": e["worktree"],
+                    "class": "ILLEGGIBILE",
+                    "reason": "Limite 25 minuti: non ispezionato",
+                }
+                for e in entries[i:]
+            )
+            break
+        try:
+            rows.append(inspector.classify(entry))
+        except Deadline:
+            timed_out = True
+            rows.extend(
+                {
+                    "worktree": e["worktree"],
+                    "class": "ILLEGGIBILE",
+                    "reason": "Limite 25 minuti: non ispezionato",
+                }
+                for e in entries[i:]
+            )
+            break
+    counts = {cls: sum(r["class"] == cls for r in rows) for cls in CLASSES}
+    return {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "repo": str(repo.resolve()),
+        "total": len(entries),
+        "counts": counts,
+        "worktrees": rows,
+        "bases": inspector.bases,
+        "warnings": [*warnings, *pr_warnings],
+        "elapsed_seconds": round(time.monotonic() - start, 3),
+        "timed_out": timed_out,
+        "activity": {
+            "process_cwds_read": len(cwds),
+            **proc_stats,
+            "tmux_windows": windows,
+            "pr_rows": len(inspector.prs),
+        },
+    }
+
+
+def timer_command() -> str:
+    return (
+        f"/usr/bin/python3 {ROOT}/bin/worktree_gc.py /data/dev/projects/app-himalaia "
+        f"--dry-run --report-json {ROOT}/scratch/sistemi/worktree-gc-latest.json "
+        f"--report-md {ROOT}/scratch/sistemi/worktree-gc-latest.md --report-cto"
+    )
+
+
+def markdown(report: dict) -> str:
+    text = render_markdown(report, CLASSES, timer_command())
+    if "executed" not in report:
+        return text
+    lines = ["", "## Esecuzione classe A", ""]
+    lines += [
+        f"- `{r['worktree']}` `{r['branch'] or '-'}`: {r['status']}"
+        + (f" ({r['motivo']})" if r.get("motivo") else "")
+        for r in report["executed"]
+    ] or ["- nessun candidato"]
+    return text + "\n".join(lines) + "\n"
+
+
+def report_cto(report: dict, path: Path = ROOT / "scratch/ruoli/a-cto.jsonl") -> None:
+    with path.open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.write(json.dumps(report["counts"], ensure_ascii=False) + "\n")
+        stream.flush()
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("--dry-run", action="store_true", default=True)
+    parser.add_argument("--report-json", type=Path)
+    parser.add_argument("--report-md", type=Path)
+    parser.add_argument(
+        "--compare-json", type=Path, help="Inventario v1 da confrontare in lettura"
+    )
+    parser.add_argument("--report-cto", action="store_true")
+    parser.add_argument(
+        "--exec",
+        action="store_true",
+        help="Rimuove solo la classe A; il resto resta nel report",
+    )
+    args = parser.parse_args(argv)
+    # Reports must never write inside the repository or any registered worktree.
+    protected = [
+        args.repo.resolve(),
+        *[Path(e["worktree"]).resolve() for e in cleanup.worktrees(args.repo)],
+    ]
+    outputs = [
+        p
+        for p in (
+            args.report_json,
+            args.report_md,
+            ROOT / "scratch/ruoli/a-cto.jsonl" if args.report_cto else None,
+        )
+        if p
+    ]
+    for path in outputs:
+        if any(within(path.resolve(), parent) for parent in protected):
+            parser.error("Report dentro repository/worktree vietato")
+
+    previous = json.loads(args.compare_json.read_text()) if args.compare_json else None
+
+    def deadline(_signum: int, _frame: object) -> None:
+        raise Deadline(
+            "Limite massimo 25 minuti raggiunto; nessun altro lavoro sul repo"
+        )
+
+    signal.signal(signal.SIGALRM, deadline)
+    signal.alarm(LIMIT_SECONDS)
+    try:
+        report = scan(args.repo)
+    except (Deadline, OSError, cleanup.Blocked, subprocess.TimeoutExpired) as exc:
+        print(f"BLOCKED: {type(exc).__name__}; scansione incompleta, nessuna rimozione")
+        return 2
+    finally:
+        signal.alarm(0)
+    enrich_report(report, previous)
+    if args.exec:
+        report["executed"] = execute_class_a(args.repo, report)
+    for path, content in (
+        (args.report_json, json.dumps(report, indent=2, ensure_ascii=False) + "\n"),
+        (args.report_md, markdown(report)),
+    ):
+        if path:
+            path.write_text(content)
+    if args.report_cto:
+        report_cto(report)
+    print(
+        json.dumps(
+            {
+                "total": report["total"],
+                "counts": report["counts"],
+                "elapsed_seconds": report["elapsed_seconds"],
+                "removed": sum(
+                    r["status"] == "fatto" for r in report.get("executed", [])
+                ),
+            }
+        )
+    )
+    return 2 if report["timed_out"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,503 @@
+"""Shared guards for post-merge cleanup: one protected list, forge checks, safe removals.
+
+Nothing here uses --force, force push or recursive deletion. Every guard fails closed:
+an unreadable state means "do not touch".
+"""
+
+from __future__ import annotations
+
+from fnmatch import fnmatchcase
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from cleanup_config_paths import require_unreferenced
+
+def cleanup_paused() -> bool:
+    return (Path(__file__).resolve().parents[1] / "scratch/post-merge/gc.paused").exists()
+
+
+# The single protected list (29/11: a cleanup error deleted beta and stable).
+# CTO 05/12: exact names only; lane branches auto/<slug> are NOT protected.
+PROTECTED_PATTERNS = (
+    "main",
+    "master",
+    "beta",
+    "stable",
+    "auto",
+    "auto/integration",
+    "gh-pages",
+    "release/*",
+    "hotfix/*",
+)
+FORGEJO_API = "https://git.adlimen.dev/api/v1"
+USER_AGENT = "AdLimen-PostMerge/1.0"
+TOKEN_FILE = Path.home() / ".claude/shared/forgejo_token"
+GITHUB_RE = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
+FORGEJO_RE = re.compile(
+    r"(?:git@git\.adlimen\.dev:|(?:git@)?forgejo-git:|"
+    r"ssh://git@git\.adlimen\.dev(?::2222)?/|https://git\.adlimen\.dev/)"
+    r"([^/]+/[^/]+?)(?:\.git)?/?$"
+)
+
+
+class Unsafe(RuntimeError):
+    pass
+
+
+def is_protected(branch: str) -> bool:
+    """True for every name in the static list; empty or odd names count as protected."""
+    if not branch or branch.startswith("-"):
+        return True
+    return any(fnmatchcase(branch, pattern) for pattern in PROTECTED_PATTERNS)
+
+
+def within(path: Path, parent: Path) -> bool:
+    return path == parent or parent in path.parents
+
+
+def same_lane(window: str, slug: str) -> bool:
+    return window == slug or (
+        window.endswith("-sol")
+        and window.removesuffix("-sol") == slug.removesuffix("-sol")
+    )
+
+
+def git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+
+
+def is_ancestor(repo: Path, commit: str, base: str) -> bool:
+    return git(repo, "merge-base", "--is-ancestor", commit, base).returncode == 0
+
+
+def merged_into_main(repo: Path, head: str, main: str) -> str | None:
+    """How `head`'s changes are already in `main`, or None (CTO 05/12, squash merges).
+
+    ANTENATO: head is an ancestor. CHERRY_TUTTO_IN_MAIN: no merge commits and every
+    `git cherry` line is `-`. MERGE_SIMULATO_UGUALE_MAIN: `git merge-tree` of main and
+    head yields main's own tree; its objects go to a throwaway object dir, never the repo.
+    """
+    if is_ancestor(repo, head, main):
+        return "ANTENATO"
+    merges = git(repo, "rev-list", "--merges", head, "^" + main)
+    if merges.returncode == 0 and not merges.stdout.strip():
+        cherry = git(repo, "cherry", main, head)
+        lines = cherry.stdout.splitlines()
+        if cherry.returncode == 0 and lines and all(x.startswith("- ") for x in lines):
+            return "CHERRY_TUTTO_IN_MAIN"
+    main_tree = git(repo, "rev-parse", "--verify", main + "^{tree}")
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    if main_tree.returncode or objects.returncode:
+        return None
+    with tempfile.TemporaryDirectory(prefix="merge-sim-") as scratch:
+        env = {
+            **os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OBJECT_DIRECTORY": scratch,
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.stdout.strip(),
+        }
+        result = subprocess.run(
+            ["git", "-C", str(repo), "merge-tree", "--write-tree", main, head],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+    if result.returncode or not result.stdout.strip():
+        return None
+    tree = result.stdout.splitlines()[0].strip()
+    return "MERGE_SIMULATO_UGUALE_MAIN" if tree == main_tree.stdout.strip() else None
+
+
+def merged_into_all(repo: Path, head: str, mains: list[str]) -> str | None:
+    """Weakest proof across every main; None if any main lacks head's changes."""
+    order = ("ANTENATO", "CHERRY_TUTTO_IN_MAIN", "MERGE_SIMULATO_UGUALE_MAIN")
+    if not mains:
+        return None
+    kinds = [merged_into_main(repo, head, m) for m in mains]
+    if None in kinds:
+        return None
+    return max(kinds, key=order.index)
+
+
+def has_commit(repo: Path, sha: str) -> bool:
+    return git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+
+def ls_remote(repo: Path, url: str, branch: str) -> str | None:
+    """Branch SHA on a forge, None when absent; raises when the forge is unreachable."""
+    result = git(repo, "ls-remote", "--heads", url, f"refs/heads/{branch}", timeout=60)
+    if result.returncode:
+        raise Unsafe(f"ls-remote fallito ({forge_name(url)})")
+    for line in result.stdout.splitlines():
+        sha, ref = line.split("\t", 1)
+        if ref == f"refs/heads/{branch}":
+            return sha
+    return None
+
+
+def fetch_objects(repo: Path, url: str, branch: str, sha: str) -> None:
+    """Fetch objects only: no ref, no FETCH_HEAD, no tag is written."""
+    if has_commit(repo, sha):
+        return
+    git(
+        repo,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        url,
+        f"refs/heads/{branch}",
+        timeout=300,
+    )
+    if not has_commit(repo, sha):
+        raise Unsafe(f"Commit {sha[:12]} non scaricabile da {forge_name(url)}")
+
+
+def forge_name(url: str) -> str:
+    if GITHUB_RE.search(url):
+        return "github"
+    if FORGEJO_RE.search(url):
+        return "forgejo"
+    return "locale"
+
+
+def remote_urls(repo: Path) -> list[str]:
+    result = git(repo, "config", "--get-regexp", r"^remote\..*\.(push)?url$")
+    if result.returncode not in (0, 1):
+        raise Unsafe("Remoti non leggibili")
+    urls = []
+    for line in result.stdout.splitlines():
+        url = line.split(" ", 1)[1].strip()
+        if re.match(r"https?://[^/]*@", url):
+            raise Unsafe("URL remoto con credenziali: usare URL SSH espliciti")
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def forge_urls(repo: Path) -> tuple[str, str, str, str] | None:
+    """(github_url, github_repo, forgejo_url, forgejo_repo), or None if not exactly one each."""
+    github, forgejo = set(), set()
+    for url in remote_urls(repo):
+        if match := GITHUB_RE.search(url):
+            github.add(match[1])
+        elif match := FORGEJO_RE.search(url):
+            forgejo.add(match[1])
+    if len(github) != 1 or len(forgejo) != 1:
+        return None
+    gh, fj = github.pop(), forgejo.pop()
+    return f"git@github.com:{gh}.git", gh, f"git@git.adlimen.dev:{fj}.git", fj
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise OSError("Redirect Forgejo rifiutato")
+
+
+def forgejo_api(method: str, path: str, body: dict | None = None) -> object:
+    """Token read from file, never printed; explicit User-Agent for Cloudflare."""
+    token = TOKEN_FILE.read_text().strip()
+    request = urllib.request.Request(
+        FORGEJO_API + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={
+            "Authorization": "token " + token,
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw else None
+
+
+class Forges:
+    """Real forge APIs. Tests replace this object with a fake."""
+
+    def github_pr(self, repository: str, number: str) -> dict:
+        result = subprocess.run(
+            [
+                "gh",
+                "pr",
+                "view",
+                number,
+                "--repo",
+                repository,
+                "--json",
+                "state,mergeCommit,headRefName,headRefOid,baseRefName,isCrossRepository",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode:
+            raise Unsafe("PR GitHub non leggibile")
+        return json.loads(result.stdout)
+
+    def github_protected(self, repository: str, branch: str) -> bool:
+        enc = urllib.parse.quote(branch, safe="")
+        info = subprocess.run(
+            ["gh", "api", f"repos/{repository}/branches/{enc}"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if info.returncode:
+            if "HTTP 404" in info.stderr:
+                return False
+            raise Unsafe("Protezione GitHub non leggibile")
+        if json.loads(info.stdout).get("protected"):
+            return True
+        rules = subprocess.run(
+            ["gh", "api", f"repos/{repository}/rules/branches/{enc}"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if rules.returncode:
+            raise Unsafe("Regole GitHub non leggibili")
+        return bool(json.loads(rules.stdout))
+
+    def forgejo_protected(self, repository: str, branch: str) -> bool:
+        enc = urllib.parse.quote(branch, safe="/")
+        try:
+            data = forgejo_api("GET", f"/repos/{repository}/branches/{enc}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return False
+            raise Unsafe("Protezione Forgejo non leggibile") from None
+        except (OSError, ValueError):
+            raise Unsafe("Protezione Forgejo non leggibile") from None
+        return bool(isinstance(data, dict) and data.get("protected"))
+
+    def forgejo_open_prs(self, repository: str) -> list[dict]:
+        rows = []
+        for page in range(1, 51):
+            data = forgejo_api(
+                "GET", f"/repos/{repository}/pulls?state=open&limit=50&page={page}"
+            )
+            if not isinstance(data, list):
+                raise Unsafe("Lista PR Forgejo inattesa")
+            if not data:
+                return rows
+            rows.extend(data)
+        raise Unsafe("Lista PR Forgejo oltre 50 pagine")
+
+    def forgejo_close_pr(self, repository: str, number: int, comment: str) -> None:
+        forgejo_api(
+            "POST", f"/repos/{repository}/issues/{number}/comments", {"body": comment}
+        )
+        forgejo_api("PATCH", f"/repos/{repository}/pulls/{number}", {"state": "closed"})
+
+
+def forge_protected(forges: Forges, forge: str, repository: str, branch: str) -> bool:
+    """Static list first, then the forge API; an API error counts as protected."""
+    if is_protected(branch):
+        return True
+    try:
+        if forge == "github":
+            return forges.github_protected(repository, branch)
+        return forges.forgejo_protected(repository, branch)
+    except (Unsafe, OSError, ValueError, subprocess.TimeoutExpired):
+        return True
+
+
+def delete_remote_branch(
+    repo: Path,
+    url: str,
+    branch: str,
+    main_sha: str,
+    *,
+    forges: Forges,
+    forge: str,
+    repository: str,
+) -> dict:
+    """Delete one forge branch only if unprotected and its changes are all in main."""
+    if cleanup_paused():
+        return {"status": "saltato", "motivo": "pulizia sospesa"}
+    try:
+        if forge_protected(forges, forge, repository, branch):
+            return {"status": "saltato", "motivo": "ramo protetto"}
+        sha = ls_remote(repo, url, branch)
+        if sha is None:
+            return {"status": "assente"}
+        fetch_objects(repo, url, branch, sha)
+        if not merged_into_main(repo, sha, main_sha):
+            return {"status": "saltato", "motivo": "commit non in main", "sha": sha}
+        if ls_remote(repo, url, branch) != sha:
+            return {"status": "saltato", "motivo": "SHA cambiato durante il controllo"}
+        result = git(repo, "push", "--quiet", url, "--delete", branch, timeout=120)
+        if result.returncode:
+            return {"status": "errore", "motivo": "push --delete rifiutato", "sha": sha}
+        return {"status": "fatto", "sha": sha}
+    except (Unsafe, OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "errore", "motivo": str(exc)}
+
+
+def worktree_entries(repo: Path) -> list[dict]:
+    result = git(repo, "worktree", "list", "--porcelain")
+    if result.returncode:
+        raise Unsafe("Elenco worktree non leggibile")
+    entries = []
+    for block in result.stdout.split("\n\n"):
+        fields = {}
+        for line in block.splitlines():
+            key, _, value = line.partition(" ")
+            fields[key] = value
+        if "worktree" in fields:
+            entries.append(fields)
+    return entries
+
+
+def remove_local(
+    repo: Path,
+    branch: str,
+    main_shas: list[str],
+    *,
+    cwds: dict[int, str] | None,
+    windows: list[str] | None,
+    worktree: Path | None = None,
+) -> dict:
+    """Remove the branch worktree (no --force) and the branch (-d).
+
+    cwds/windows None means "process/tmux state not verifiable": nothing is removed.
+    The local head's changes must be in every main (ancestor or patch-equivalent).
+    """
+    out: dict = {"worktree": None, "ramo": None}
+    if cleanup_paused():
+        return {**out, "status": "saltato", "motivo": "pulizia sospesa"}
+    try:
+        entries = worktree_entries(repo)
+        primary = Path(entries[0]["worktree"]).resolve()
+        if worktree is None and branch:
+            matches = [e for e in entries if e.get("branch") == f"refs/heads/{branch}"]
+            if len(matches) > 1:
+                return {**out, "status": "saltato", "motivo": "più worktree sul ramo"}
+            worktree = Path(matches[0]["worktree"]) if matches else None
+        if branch and is_protected(branch):
+            return {**out, "status": "saltato", "motivo": "ramo protetto"}
+        if worktree is not None:
+            out["worktree"] = str(worktree)
+            reason = worktree_blocker(
+                repo, worktree.resolve(), primary, main_shas, cwds, windows
+            )
+            if reason:
+                return {**out, "status": "saltato", "motivo": reason}
+            try:
+                require_unreferenced(worktree, worktree.resolve())
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                return {**out, "status": "saltato", "motivo": str(exc)}
+            result = git(repo, "worktree", "remove", str(worktree))
+            if result.returncode:
+                return {
+                    **out,
+                    "status": "errore",
+                    "motivo": "git worktree remove rifiutato",
+                }
+            out["worktree_rimosso"] = True
+        if branch:
+            out["ramo"] = branch
+            head = git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+            if head.returncode:
+                return {**out, "status": "fatto", "ramo_locale": "assente"}
+            if not merged_into_all(repo, head.stdout.strip(), main_shas):
+                return {
+                    **out,
+                    "status": "saltato",
+                    "motivo": "ramo locale con commit non in main",
+                }
+            out["ramo_locale"] = delete_local_branch(repo, branch, head.stdout.strip())
+            if out["ramo_locale"] is None:
+                return {
+                    **out,
+                    "status": "errore",
+                    "motivo": "ramo locale non cancellato",
+                }
+        return {**out, "status": "fatto"}
+    except (Unsafe, OSError, IndexError, subprocess.TimeoutExpired) as exc:
+        return {**out, "status": "errore", "motivo": str(exc)}
+
+
+def delete_local_branch(repo: Path, branch: str, sha: str) -> str | None:
+    """git branch -d; if git compares against a stale local HEAD, compare-and-delete.
+
+    Callers have already proven `sha`'s changes are in main on both forges.
+    update-ref -d with the old value deletes only if the ref still equals `sha`:
+    no force, and a branch checked out in a worktree is refused by `branch -d` first.
+    """
+    result = git(repo, "branch", "-d", "--", branch)
+    if result.returncode == 0:
+        return "cancellato (branch -d)"
+    if "not fully merged" not in result.stderr:
+        return None
+    result = git(repo, "update-ref", "-d", f"refs/heads/{branch}", sha)
+    return (
+        "cancellato (update-ref -d su SHA già in main)"
+        if result.returncode == 0
+        else None
+    )
+
+
+def worktree_blocker(
+    repo: Path,
+    wt: Path,
+    primary: Path,
+    main_shas: list[str],
+    cwds: dict[int, str] | None,
+    windows: list[str] | None,
+) -> str | None:
+    if wt == primary or wt.parent != primary / ".worktrees":
+        return "worktree principale o fuori da .worktrees/"
+    if cwds is None or windows is None:
+        return "processi o tmux non verificabili"
+    if any(within(Path(cwd).resolve(), wt) for cwd in cwds.values()):
+        return "processo attivo nel worktree"
+    if any(same_lane(w, wt.name) for w in windows):
+        return "finestra tmux attiva"
+    head = git(wt, "rev-parse", "HEAD")
+    if head.returncode:
+        return "HEAD del worktree illeggibile"
+    if not merged_into_all(repo, head.stdout.strip(), main_shas):
+        return "commit non in main"
+    status = git(wt, "status", "--porcelain", "--untracked-files=all")
+    if status.returncode or status.stdout.strip():
+        return "worktree sporco"
+    return runtime_blocker(wt)
+
+
+def runtime_blocker(wt: Path) -> str | None:
+    """Recheck runtime references immediately before a removal."""
+    inventory = Path(__file__).with_name("cleanup_runtime.py").resolve()
+    command = ["/usr/bin/python3", "-I", "-B", str(inventory)]
+    if os.geteuid() != 0:
+        command = ["sudo", "-n", *command]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=90)
+        if result.returncode:
+            return "dipendenze runtime non verificabili"
+        paths = json.loads(result.stdout)
+        if not isinstance(paths, list) or not all(
+            isinstance(path, str) and Path(path).is_absolute() for path in paths
+        ):
+            return "dipendenze runtime non verificabili"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "dipendenze runtime non verificabili"
+    if str(wt.resolve()) in paths:
+        return "worktree usato da unit, interprete, processo o container"
+    return None

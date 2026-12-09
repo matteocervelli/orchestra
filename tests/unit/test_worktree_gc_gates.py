@@ -40,6 +40,15 @@ def test_open_pr_inventory_fails_closed_even_after_a_matching_item() -> None:
         open_pr_conflict([pull, {"head": None}], "topic", HEAD)
 
 
+def test_open_pr_inventory_rejects_unsupported_object_format() -> None:
+    pull = {
+        "head": {"ref": "topic", "sha": "a" * 64},
+        "base": {"ref": "main"},
+    }
+    with pytest.raises(GateError, match="Metadati PR non validi"):
+        open_pr_conflict([pull], "topic", HEAD)
+
+
 @pytest.fixture
 def checkout(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "work"
