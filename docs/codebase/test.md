@@ -2,6 +2,8 @@
 
 - `test_repository_boundary.py`: ignore and tracked-content guard.
 - `test_ledger_sync.py`: completion reconciliation and idempotency.
+- `test_role_events.py` covers the role inbox envelope, legacy JSONL reading
+  and CLI results for mixed input, version-required mode and corrupt lines.
 - `test_slack_api.py`: request encoding and injected token behavior without
   network or credential access.
 - `test_slack_thread.py`: route/thread selection with synthetic files.

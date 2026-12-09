@@ -77,6 +77,7 @@ case "$tool" in
 esac
 
 prompt="Read the task file $task and do it. You are a non-interactive child of the orchestrator (away mode): never wait for input; if blocked, say so in your final report."
+policy=$(cat -- "$repo_root/policies/azioni-sensibili.md")
 worker_report=
 gate_ready=
 if [[ -n "$worker" && ( ! -f "$task" || ! -r "$task" ) ]]; then
@@ -101,7 +102,7 @@ elif [[ -n "$handoff" ]]; then
   gate_ready="$gate_dir/spawn-receipt"
   prompt="$prompt Write the H3 handoff receipt to $handoff with # Handoff followed by the nonempty sections Stato, SHA, Prossimo passo, Blocchi and Da non ripetere in that order."
 fi
-cmd+=("$prompt")
+cmd+=("$prompt"$'\n\n'"$policy")
 log="$orchestra_root/logs/$slug"
 gate_after_exit=
 if [[ -n "$handoff" ]]; then
