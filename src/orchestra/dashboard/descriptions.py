@@ -247,7 +247,8 @@ def _automatic_fields(item: dict[Any, Any], curated: set[str]) -> set[str]:
     return {
         field
         for field in FIELDS
-        if field not in curated and valid_description_provenance(item, field)
+        if field not in curated
+        and _provenance_record(existing.get(field), item.get(field))
     }
 
 

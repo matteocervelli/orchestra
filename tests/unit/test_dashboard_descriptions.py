@@ -399,6 +399,25 @@ def test_automatic_descriptions_follow_current_primary_body_and_digest():
         )
 
 
+def test_automatic_descriptions_follow_replacement_primary_without_overwriting_edits():
+    row = item()
+    fill_text(row, set(), False, source_prs=[source()])
+    row["problem"] = "Edited meaningful problem"
+    replacement_url = "https://github.com/matteocervelli/nexus/pull/208"
+    row["pr"] = {"number": 208, "url": replacement_url, "title": "Replacement"}
+    replacement = source(
+        number=208,
+        url=replacement_url,
+        title="Replacement",
+        body="## Problem\nNew primary problem\n## Solution\nNew primary solution",
+    )
+    fill_text(row, set(), False, source_prs=[replacement])
+    assert row["problem"] == "Edited meaningful problem"
+    assert row["solution"].endswith("New primary solution")
+    assert set(row["description_provenance"]) == {"solution"}
+    assert row["description_provenance"]["solution"]["url"] == replacement_url
+
+
 def test_removed_primary_section_drops_its_automatic_text_and_provenance():
     row = item()
     fill_text(row, set(), False, source_prs=[source()])
