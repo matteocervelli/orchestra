@@ -130,7 +130,7 @@
     "src/orchestra/dashboard/text.py": "d0fa1b007acd78194e47ff8cfefddcb2b4beb9fe383862b3c3ecff6fdfc31e9c",
     "src/orchestra/dashboard/titles.py": "79d89d781de596534a83e32f57864a05bf689d6d533e9f72e39cef4223f34d07",
     "src/orchestra/dashboard/shadow_profile_pins.json": "cc4e1369fc61d8fa52621e4e1f10847a0799cb795fd8bc3914502b36e49f6faa",
-    "src/orchestra/dashboard/descriptions.py": "75bd9d216fd3ee96b70d43f7d1e73b92c4da3d6af36acdbda7f2c47c07d50f5c"
+    "src/orchestra/dashboard/descriptions.py": "0b2d8932f5a329e4408b4af3a0e25138fe94defd935f4fb29c615707a16a2f73"
   },
   "runtime_export": {
     "core_excludes": [
