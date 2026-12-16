@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import runpy
 from pathlib import Path
 
@@ -50,3 +51,38 @@ def test_input_copy_must_be_external_and_regular(tmp_path):
     for invalid in (live_source, linked_source, ROOT / "AGENTS.md", tmp_path):
         with pytest.raises(ValueError, match="external regular file"):
             read(invalid, tmp_path / "ingress", runtime_root=runtime)
+
+
+def test_hash_mismatch_leaves_no_bundle(tmp_path):
+    export = runpy.run_path(str(EXPORTER))["export_bundle"]
+    ledger = tmp_path / "ledger"
+    ledger.write_bytes(b"synthetic ledger")
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match="receipt_ledger SHA-256 mismatch"):
+        export(ledger, tmp_path / "ingress", output, runtime_root=tmp_path / "runtime")
+    assert not output.exists()
+
+
+def test_bundle_has_deterministic_proposal_and_rollback(tmp_path):
+    write = runpy.run_path(str(EXPORTER))["_write_bundle"]
+    original, proposed = b"status = 'pending'\n", b"status = 'delivered'\n"
+    first, second = tmp_path / "first", tmp_path / "second"
+    write(first, original, proposed)
+    write(second, original, proposed)
+    sums = (first / "SHA256SUMS").read_text()
+    assert sums == (second / "SHA256SUMS").read_text()
+    for row in sums.splitlines():
+        digest, name = row.split("  ", 1)
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+        assert digest == hashlib.sha256((first / name).read_bytes()).hexdigest()
+
+    manifest = json.loads((first / "manifest.json").read_bytes())
+    assert (
+        manifest["sha256"]["rollback/receipt-ledger.py"]
+        == hashlib.sha256(original).hexdigest()
+    )
+    assert (first / "proposed/receipt-ledger.py").read_bytes() == proposed
+    assert (first / "rollback/receipt-ledger.py").read_bytes() == original
+    with pytest.raises(FileExistsError):
+        write(first, proposed, original)
+    assert (first / "SHA256SUMS").read_text() == sums
