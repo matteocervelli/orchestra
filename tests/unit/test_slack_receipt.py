@@ -1,11 +1,11 @@
-"""Synthetic examples for the Notify receipt decisions embedded in the proposal."""
+"""Synthetic examples for the receipt decisions embedded in the proposal."""
 
 import pytest
 
 from orchestra.slack_receipt import (
-    notify_delivered_role,
+    delivered_actor_role,
     notify_matched_timestamp,
-    notify_recovered_role,
+    recovered_actor_role,
 )
 
 SOURCE = "1800000001.000002"
@@ -17,26 +17,26 @@ REPLAY_ROLE = "pm-fixture-replay"
 
 
 def test_recovery_requires_a_persisted_id_to_keep_the_role():
-    assert notify_recovered_role(
+    assert recovered_actor_role(
         {"client_msg_id": "id", "actor_role": ORIGINAL_ROLE}
     ) == {"actor_role": ORIGINAL_ROLE}
-    assert notify_recovered_role({"actor_role": ORIGINAL_ROLE}) == {"actor_role": None}
-    assert notify_recovered_role({"client_msg_id": "id"}) == {"actor_role": None}
+    assert recovered_actor_role({"actor_role": ORIGINAL_ROLE}) == {"actor_role": None}
+    assert recovered_actor_role({"client_msg_id": "id"}) == {"actor_role": None}
 
 
 def test_only_a_new_post_uses_the_current_role():
-    assert notify_delivered_role({}, None, REPLY, ORIGINAL_ROLE) == {
+    assert delivered_actor_role({}, None, REPLY, ORIGINAL_ROLE) == {
         "actor_role": ORIGINAL_ROLE
     }
     receipt = {"ts": REPLY, "actor_role": ORIGINAL_ROLE}
-    assert notify_delivered_role(receipt, REPLY, REPLY, REPLAY_ROLE) == {
+    assert delivered_actor_role(receipt, REPLY, REPLY, REPLAY_ROLE) == {
         "actor_role": ORIGINAL_ROLE
     }
-    assert notify_delivered_role({"ts": REPLY}, REPLY, REPLY, REPLAY_ROLE) == {}
-    assert notify_delivered_role(receipt, REPLY, SOURCE, REPLAY_ROLE) == {
+    assert delivered_actor_role({"ts": REPLY}, REPLY, REPLY, REPLAY_ROLE) == {}
+    assert delivered_actor_role(receipt, REPLY, SOURCE, REPLAY_ROLE) == {
         "actor_role": None
     }
-    assert notify_delivered_role({}, REPLY, REPLY, REPLAY_ROLE) == {"actor_role": None}
+    assert delivered_actor_role({}, REPLY, REPLY, REPLAY_ROLE) == {"actor_role": None}
 
 
 def test_correlated_readback_retains_the_exact_timestamp():

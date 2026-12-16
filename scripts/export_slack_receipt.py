@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a hash-bound Notify receipt proposal from two static source copies."""
+"""Prepare a hash-bound shared ledger proposal from two static source copies."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import cast
 
 from orchestra.slack_receipt import (
-    notify_delivered_role,
+    delivered_actor_role,
     notify_matched_timestamp,
-    notify_recovered_role,
+    recovered_actor_role,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,32 +63,45 @@ def verified_inputs(
 
 
 def _propose_ledger(original: bytes) -> bytes:
-    # Offsets refer to the exact ledger hash verified before this call. Slices
-    # preserve the original bytes at every location outside the receipt changes.
+    # Each edit requires one exact source context in the verified preimage.
     helper_source = "\n\n".join(
         inspect.getsource(helper)
         for helper in (
             notify_matched_timestamp,
-            notify_recovered_role,
-            notify_delivered_role,
+            recovered_actor_role,
+            delivered_actor_role,
         )
     )
+    helper_anchor = "from uuid import NAMESPACE_URL, uuid5\n"
+    recovery_anchor = """                receipt = (
+                    {
+                        "ts": recovered,
+"""
     edits = (
-        (20, 20, "\n\n" + helper_source + "\n"),
-        (88, 88, "        notify_match = None\n"),
         (
-            95,
-            95,
+            "helper imports",
+            helper_anchor,
+            helper_anchor + "\n\n" + helper_source + "\n",
+        ),
+        (
+            "reconciliation loop",
+            "        found = None\n        while True:\n",
+            "        found = None\n        notify_match = None\n        while True:\n",
+        ),
+        (
+            "reconciliation page",
+            "            for message in messages:\n",
             """            if app == "notify" and (
                 not isinstance(result.get("messages"), list)
                 or any(not isinstance(message, dict) for message in messages)
             ):
                 raise RuntimeError("invalid Notify reconciliation page")
+            for message in messages:
 """,
         ),
         (
-            104,
-            104,
+            "Notify match",
+            "                if not bot:\n                    if ts:\n",
             """                if app == "notify" and not bot:
                     ts = notify_matched_timestamp(
                         message, payload["channel"], thread, key.rsplit(":", 1)[1],
@@ -96,59 +109,62 @@ def _propose_ledger(original: bytes) -> bytes:
                     )
                     found, notify_match = ts, message
                     continue
+                if not bot:
+                    if ts:
 """,
         ),
-        (121, 122, '                if app not in {"cmo", "notify"}:\n'),
         (
-            128,
-            128,
+            "governed match",
+            '                if app != "cmo":\n                    return ts\n',
+            """                if app not in {"cmo", "notify"}:
+                    return ts
+""",
+        ),
+        (
+            "completed reconciliation",
+            "                return found\n            if cursor in cursors:\n",
             """                if notify_match is not None and on_match is not None:
                     on_match(notify_match)
+                return found
+            if cursor in cursors:
 """,
         ),
         (
-            229,
-            229,
+            "recovered receipt",
+            recovery_anchor,
             """                if app == "notify" and recovered is None:
                     return {
                         "ok": False,
                         "error": "reply_delivery_unknown",
                         "reply_to_ts": source,
                     }
+"""
+            + recovery_anchor
+            + "                        **recovered_actor_role(receipt),\n",
+        ),
+        (
+            "pending receipt",
+            '                    "client_msg_id": payload["client_msg_id"],\n',
+            """                    "client_msg_id": payload["client_msg_id"],
+                    "actor_role": actor_role,
 """,
         ),
         (
-            232,
-            232,
-            """                        **(
-                            notify_recovered_role(receipt) if app == "notify" else {}
-                        ),
+            "delivered receipt",
+            """                    "ts": delivered_ts,
+                    "actor_role": actor_role or receipt.get("actor_role"),
 """,
-        ),
-        (
-            298,
-            298,
-            """                if app == "notify":
-                    state[key]["actor_role"] = actor_role
-""",
-        ),
-        (
-            320,
-            321,
-            """                    **(
-                        notify_delivered_role(
-                            receipt, previous, delivered_ts, actor_role
-                        )
-                        if app == "notify"
-                        else {"actor_role": actor_role or receipt.get("actor_role")}
-                    ),
+            """                    "ts": delivered_ts,
+                    **delivered_actor_role(receipt, previous, delivered_ts, actor_role),
 """,
         ),
     )
-    lines = original.splitlines(keepends=True)
-    for start, end, new in reversed(edits):
-        lines[start:end] = [new.encode("utf-8")]
-    proposed = b"".join(lines)
+    proposed = original
+    for label, anchor, replacement in edits:
+        expected = anchor.encode()
+        if original.count(expected) != 1:
+            raise ValueError(f"receipt ledger anchor missing or ambiguous: {label}")
+        proposed = proposed.replace(expected, replacement.encode(), 1)
     ast.parse(proposed)
     return proposed
 

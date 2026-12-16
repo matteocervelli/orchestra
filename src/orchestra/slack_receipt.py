@@ -1,4 +1,4 @@
-"""Portable receipt decisions used by the hash-bound Notify ledger proposal."""
+"""Portable receipt decisions used by the hash-bound shared ledger proposal."""
 
 import re
 from decimal import Decimal
@@ -28,14 +28,14 @@ def notify_matched_timestamp(
     return delivery
 
 
-def notify_recovered_role(receipt: dict[str, object]) -> dict[str, object]:
+def recovered_actor_role(receipt: dict[str, object]) -> dict[str, object]:
     """Recover attribution only with the correlation ID saved at publication."""
     saved_id = receipt.get("client_msg_id")
     role = receipt.get("actor_role") if isinstance(saved_id, str) and saved_id else None
     return {"actor_role": role}
 
 
-def notify_delivered_role(
+def delivered_actor_role(
     receipt: dict[str, object],
     previous: str | None,
     delivered: str,
