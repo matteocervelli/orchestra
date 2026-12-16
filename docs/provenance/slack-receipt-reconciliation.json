@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "orchestra_base": "bee3be2bd67d2bb3b485bfc00cdb08d3fb8c3e19",
+  "sha256": {
+    "receipt_ledger": "b1efd25a845f2c225a5d7a70de875dccb9945beb97752e8180b511b34cb1528a",
+    "channel_ingress": "bf7fd408ef1d710df130b887975611bf5379491757b285c48c6af6265f511ccd"
+  }
+}
